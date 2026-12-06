@@ -31,6 +31,13 @@ class RecoveryReadInterrupted(RecoveryError):
     """A retryable ADB disconnect during an explicitly read-only operation."""
 
 
+def adb_disconnected(result):
+    return result.returncode == 255 or re.search(
+        r"device offline|device .* not found|no devices/emulators found|"
+        r"error: closed|protocol fault|connection (?:reset|closed)",
+        result.stdout + "\n" + result.stderr, re.I) is not None
+
+
 def single_value(output, name):
     values = set(re.findall(r"^\s*(?:\(bootloader\)\s*)?" + re.escape(name)
                             + r":\s*(\S+)\s*$", output, re.M))
@@ -99,17 +106,19 @@ class RecoveryInstaller:
                                     capture_output=True, text=True, encoding="utf-8",
                                     errors="replace", timeout=timeout,
                                     **self.signals.child_options())
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except subprocess.TimeoutExpired as error:
+            self.log(f"TIMEOUT {list(map(str, args))}: {error}; stdout={error.stdout!r}; stderr={error.stderr!r}")
+            if read_only and str(args[0]) == "adb":
+                raise RecoveryReadInterrupted("ADB read timed out.", "Истекло время ожидания чтения ADB.") from error
+            raise RecoveryError(str(error), "Истекло время ожидания команды. Подробности в журнале.") from error
+        except OSError as error:
+            self.log(f"COMMAND ERROR {list(map(str, args))}: {error}")
             raise RecoveryError(str(error), "Не удалось выполнить команду. Проверьте USB, файлы программы и журнал.") from error
         self.log(f"COMMAND {list(map(str, args))}\nEXIT {result.returncode}\n{result.stdout}\n{result.stderr}")
         if self.verbose:
             print(result.stdout + result.stderr, end="", flush=True)
         if check and result.returncode:
-            if (read_only and str(args[0]) == "adb" and
-                    (result.returncode == 255 or re.search(
-                        r"device offline|device .* not found|no devices/emulators found|"
-                        r"error: closed|protocol fault|connection (?:reset|closed)",
-                        result.stdout + "\n" + result.stderr, re.I))):
+            if read_only and str(args[0]) == "adb" and adb_disconnected(result):
                 raise RecoveryReadInterrupted("ADB disconnected during a read-only operation.",
                                               "Связь ADB прервалась во время чтения.")
             self.fail("Команда завершилась с ошибкой. Подробности в журнале.", "Command failed. See the operation log.")
@@ -121,8 +130,19 @@ class RecoveryInstaller:
     def fb(self, *args, **kwargs):
         return self.run(["fastboot", "-s", self.serial, *args], **kwargs)
 
+    def reboot_checked(self, program, destination):
+        """Submit once; the caller must verify the destination before proceeding."""
+        if (program, destination) not in (("adb", "bootloader"), ("fastboot", "recovery")):
+            raise ValueError("Unsupported reboot transition")
+        try:
+            self.run([program, "-s", self.serial, "reboot", destination])
+        except RecoveryError as error:
+            self.log(f"Reboot reply uncertain; checking destination without resending: {error}")
+            self.say("Ответ на перезагрузку не получен. Проверяю, перешёл ли телефон в нужный режим.",
+                     "Reboot reply unavailable. Checking whether the phone reached the requested mode.")
+
     def adb_read(self, *args, timeout=15):
-        """Retry only known reads, host .part transfers and private RAM-file operations."""
+        """Retry only known reads and private RAM-file operations."""
         blocks = {self.partition_block(partition) for partition in self.partitions}
         temporary = r"/tmp/balmunlock-recovery-[0-9a-f]{32}\.img"
         safe = False
@@ -133,11 +153,6 @@ class RecoveryInstaller:
         elif len(args) == 2 and args[0] == "shell":
             match = re.fullmatch(r"dd if=(\S+) of=(" + temporary + r") bs=1048576 count=96", args[1])
             safe = match is not None and match[1] in blocks
-        elif len(args) == 3 and args[0] == "pull":
-            destination = Path(args[2]).resolve()
-            safe = (re.fullmatch(temporary, args[1]) is not None and self.folder is not None and
-                    destination.parent == self.folder and destination.name in
-                    {partition + ".before-install.img.part" for partition in self.partitions})
         elif len(args) == 4 and args[:3] == ("shell", "rm", "-f"):
             safe = re.fullmatch(temporary, args[3]) is not None
         if not safe:
@@ -183,7 +198,10 @@ class RecoveryInstaller:
     def wait(self, mode, timeout):
         deadline = time.monotonic() + timeout
         while True:
-            found = self.connections(waiting=True)
+            try:
+                found = self.connections(waiting=True)
+            except RecoveryReadInterrupted:
+                found = {}
             if found.get(self.serial) == {mode}:
                 return
             if time.monotonic() >= deadline:
@@ -378,20 +396,84 @@ class RecoveryInstaller:
             self.fail(f"Не удалось прочитать хеш {partition}.", f"Cannot read {partition} SHA-256.")
         return match[1].lower()
 
+    def check_backup_source(self, partition, temporary, before):
+        staged = self.adb_read("shell", "sha256sum", temporary, timeout=120).stdout.split()
+        if staged != [before, temporary] or self.block_hash(partition) != before:
+            self.fail("Исходный recovery изменился или прочитан с ошибкой. Запись запрещена.",
+                      "Original recovery changed or was read incorrectly. No flash allowed.")
+
+    def pull_backup(self, partition, temporary, before):
+        """Retry only this backup's RAM-to-host copy, never a device writer."""
+        self.partition_block(partition)
+        if re.fullmatch(r"/tmp/balmunlock-recovery-[0-9a-f]{32}\.img", temporary) is None:
+            self.fail("Неизвестный временный файл бэкапа.", "Unknown backup RAM file.")
+        target = self.folder / f"{partition}.before-install.img.part"
+        for attempt in range(1, 4):
+            if attempt > 1:
+                self.check_twrp(timeout=30)
+                self.check_backup_source(partition, temporary, before)
+            regular_path(target)
+            partial = target.stat().st_size if target.exists() else 0
+            free = shutil.disk_usage(self.folder).free
+            transfer = dict(partition=partition, attempt=attempt, attempt_limit=3,
+                            remote_file=temporary, expected_sha256=before,
+                            partial_bytes=partial, free_bytes=free,
+                            status="starting")
+            self.save("backup_transfer", current_partition=partition, backup_transfer=transfer)
+            self.log(f"Backup pull: {transfer}")
+            # A partial file will be removed before restarting, releasing its space.
+            if free + partial < IMAGE_SIZE:
+                self.fail("Недостаточно места на ПК для бэкапа recovery. Запись запрещена.",
+                          "Not enough host disk space for the recovery backup. No flash allowed.")
+            target.unlink(missing_ok=True)
+            try:
+                result = self.adb("pull", temporary, str(target), timeout=180, check=False, read_only=True)
+            except RecoveryReadInterrupted:
+                result = subprocess.CompletedProcess([], 255, "", "ADB backup read timed out")
+            # Preserve the exit code even if the destination disk has gone away.
+            transfer.update(status="downloaded" if result.returncode == 0 else "failed",
+                            exit_code=result.returncode)
+            try:
+                regular_path(target)
+                transfer.update(partial_bytes=target.stat().st_size if target.exists() else 0,
+                                free_bytes=shutil.disk_usage(self.folder).free)
+            except (OSError, ValueError) as error:
+                transfer["storage_error"] = str(error)
+            self.log(f"Backup pull result: {transfer}")
+            self.save("backup_transfer", backup_transfer=transfer)
+            if "storage_error" in transfer:
+                self.fail("Не удалось проверить файл бэкапа на ПК. Подробности в журнале. Запись запрещена.",
+                          "Cannot inspect the host backup file. See the operation log. No flash allowed.")
+            if result.returncode == 0:
+                return target
+            # Some Windows ADB failures report only a percentage and exit 1.
+            # Keep explicit local/file errors fatal; do not infer a USB cause.
+            progress_only = all(not line.strip() or re.fullmatch(
+                r"\[\s*\d+%\]\s+" + re.escape(temporary), line.strip()) is not None
+                for line in (result.stdout + "\n" + result.stderr).splitlines())
+            retryable = adb_disconnected(result) or (result.returncode == 1 and progress_only)
+            if attempt == 3 or not retryable:
+                self.fail(f"Не удалось скачать бэкап {partition} на ПК "
+                          f"(ADB: {result.returncode}, попытка {attempt}/3). Подробности в журнале.",
+                          f"Cannot download the {partition} backup to the PC "
+                          f"(ADB exit {result.returncode}, attempt {attempt}/3). See the operation log.")
+            self.say("Не удалось скачать бэкап. Проверю TWRP, телефон, слот и исходный хеш, "
+                     "затем повторю скачивание. Запись recovery ещё не начиналась.",
+                     "Backup download failed. Rechecking TWRP, phone, slot and source hash "
+                     "before retrying the download. No recovery flash has started.")
+            self.log(f"Backup pull retry {attempt}/2: {partition}")
+
     def backup(self, partition=None):
         partition = partition or self.partition
         block = self.partition_block(partition)
+        self.save("backup_read", current_partition=partition)
         if self.adb_read("shell", "blockdev", "--getsize64", block).stdout.strip() != str(IMAGE_SIZE):
             self.fail(f"Не подтверждён размер исходного {partition}.", f"Original {partition} size not confirmed.")
         before = self.block_hash(partition)
         temporary = "/tmp/balmunlock-recovery-" + uuid.uuid4().hex + ".img"
         self.adb_read("shell", f"dd if={block} of={temporary} bs=1048576 count=96", timeout=120)
-        staged = self.adb_read("shell", "sha256sum", temporary, timeout=120).stdout.split()
-        if staged != [before, temporary] or self.block_hash(partition) != before:
-            self.fail("Исходный recovery изменился или прочитан с ошибкой. Запись запрещена.",
-                      "Original recovery changed or was read incorrectly. No flash allowed.")
-        target = self.folder / f"{partition}.before-install.img.part"
-        self.adb_read("pull", temporary, str(target), timeout=180)
+        self.check_backup_source(partition, temporary, before)
+        target = self.pull_backup(partition, temporary, before)
         if target.stat().st_size != IMAGE_SIZE or file_hash(target) != before:
             self.fail("Бэкап на ПК не совпадает с разделом. Запись запрещена.",
                       "Host backup does not match the partition. No flash allowed.")
@@ -511,7 +593,7 @@ class RecoveryInstaller:
                  "Checking the unlocked bootloader. If needed, install the 18D1:D00D fastboot driver "
                  "(Windows: WinUSB, tools/balmuda-fastboot.cfg preset). Waiting up to 5 minutes.")
         self.save("bootloader_requested")
-        self.adb("reboot", "bootloader")
+        self.reboot_checked("adb", "bootloader")
         self.check_bootloader(allow_slot_switch=True)
         self.say("Временно загружаю TWRP для сохранения recovery. При вопросе на экране выберите Keep Read Only.",
                  "Temporarily booting TWRP to back up recovery. Select Keep Read Only if prompted on the phone.")
@@ -522,7 +604,7 @@ class RecoveryInstaller:
         to_flash = [partition for partition in self.partitions if originals[partition] != self.image_hash]
         if to_flash:
             self.check_backups()
-            self.adb("reboot", "bootloader")
+            self.reboot_checked("adb", "bootloader")
             for partition in to_flash:
                 self.check_bootloader()
                 self.check_selected_image(image)
@@ -536,7 +618,7 @@ class RecoveryInstaller:
                     self.fb("flash", partition, str(image), timeout=None)
                     self.save_partition(partition, "flash_command_completed")
                 self.signals.checkpoint()
-            self.fb("reboot", "recovery")
+            self.reboot_checked("fastboot", "recovery")
             self.check_twrp()
         else:
             self.say("Этот TWRP уже установлен; повторной записи не будет.",
@@ -587,4 +669,9 @@ def install(root, lang="ru", interactive=True, verbose=False, image=None):
         if flow.folder:
             flow.say(f"Бэкап, образ и журнал: {flow.folder}. Автоматического отката или повторной записи нет.",
                      f"Backup, image and log: {flow.folder}. No automatic restore or repeat flash.")
+            if flow.state.get("flash_may_have_changed"):
+                flow.say("Запись recovery могла начаться. Для возврата оригиналов запустите пункт 4 "
+                         "и укажите эту папку сеанса. Подключите телефон в fastboot или TWRP.",
+                         "Recovery may have been written. To restore originals, choose menu option 4 "
+                         "and enter this session folder. Connect the phone in fastboot or TWRP.")
         return 1

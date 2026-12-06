@@ -48,6 +48,12 @@ def main():
         assert "--install-recovery" in run(exe, "--help")
         menu = run(exe, input="\n")
         assert "1." in menu and "2." in menu and "3." in menu
+        assert "4." in menu
+        assert "--restore-recovery" in run(exe, "--help", "--lang", "en")
+        assert "Restore stopped" in run(exe, "--recover", "--recovery-session", caller / "missing-session",
+                                        "--lang", "en", expected=1)
+        assert "Restore stopped" in run(exe, "--restore-recovery", caller / "missing-session",
+                                        "--lang", "en", expected=1)
         from ui_language import default_language
         assert ("Только разблокировка" if default_language() == "ru" else "Unlock bootloader only") in menu
         for lang, expected_menu, expected_help in (("ru", "Только разблокировка", "показать справку"),

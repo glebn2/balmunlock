@@ -225,6 +225,26 @@ booting the flashed TWRP in slot a were also tested on A101BM. This does not ins
 both recovery partitions were flashed and verified, and the active slot was preserved.
 If ADB disconnects during a read, the app rechecks the phone and slot before
 retrying only the read. Flash commands are never retried automatically.
+Backup downloads interrupted with an empty ADB exit-1 response or only transfer
+progress are also retried, up to three attempts. Each retry rechecks the same
+phone, slot, TWRP and source hashes, then downloads the partial file from scratch.
+Explicit file access errors and insufficient disk space stop installation.
+The stage, download attempt, partial file size and free disk space are logged.
+ADB read timeouts also receive bounded retries. When a reboot reply is lost,
+the installer checks whether the phone actually reached the requested mode.
+
+If a recovery write was interrupted, choose **4 — Restore recovery from backup**
+and paste the previous `recovery-sessions/device-…/<UTC>-<id>` directory.
+Connect the same phone in bootloader fastboot or TWRP. An unlocked bootloader,
+the same active slot and complete backups for the selected partitions are required,
+together with `state.json`, SHA-256 files and the saved `recovery.img`.
+After confirmation, the app temporarily boots the saved TWRP, compares hashes,
+restores differing recovery partitions from backup and verifies the result.
+The active slot does not change. Failed writes are not retried automatically:
+fix the connection and choose option 4 with the same folder again. Partitions
+already restored are verified and skipped. The phone remains in temporary TWRP,
+even when the original stock recovery was restored.
+This workflow has software test coverage; hardware validation is still pending.
 
 Backups and logs are saved under `recovery-sessions/device-…/<UTC>-<id>/`.
 Keep a separate copy. When updating TWRP, the backup contains the previous
@@ -433,3 +453,10 @@ and older session compatibility. Remove serial numbers and personal data
 before publishing logs.
 
 The [GNU GPL v3](LICENSE) license is retained from upstream. The utility is provided without warranties; see LICENSE for the complete terms.
+
+Recovery rollback is also available through the recovery flag:
+```powershell
+.\balmunlock.exe --recover --recovery-session "path to session directory"
+```
+Without `--recovery-session`, `--recover` retains its existing meaning: restoring
+the service partition after unlocking. Menu option 4 uses the same recovery rollback workflow.

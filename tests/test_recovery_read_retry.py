@@ -1,6 +1,8 @@
 """ADB restarts during read-only backup/readback must never replay a flash."""
 import hashlib
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -96,6 +98,137 @@ class ReadRetryTests(unittest.TestCase):
             data = (self.flow.folder / record["backup"]).read_bytes()
             self.assertEqual(len(data), recovery.IMAGE_SIZE)
             self.assertEqual(hashlib.sha256(data).hexdigest(), record["original_sha256"])
+
+    def fail_pull(self, *, persistent=False, stderr=None, after=None):
+        original, failures = self.host.run, []
+        def interrupted(args, **kwargs):
+            if args[0] == "adb" and args[3:4] == ["pull"]:
+                # A retry must replace the partial file, not append to it.
+                self.assertFalse(Path(args[-1]).exists())
+            result = original(args, **kwargs)
+            if (args[0] == "adb" and args[3:4] == ["pull"] and
+                    (persistent or not failures)):
+                failures.append(args)
+                Path(args[-1]).write_bytes(self.data[:len(self.data) * 40 // 100])
+                result.returncode, result.stdout = 1, ""
+                result.stderr = f"[ 40%] {args[4]}\n" if stderr is None else stderr
+                if after:
+                    after(args[4])
+            return result
+        return failures, patch.object(recovery.subprocess, "run", side_effect=interrupted)
+
+    def test_progress_only_exit_one_retries_and_verifies_both_from_a(self):
+        self.host.use_slot("a")
+        self.host.partitions["recovery_b"] = self.data  # Matches the actual support log.
+        originals = dict(self.host.partitions)
+        failures, transport = self.fail_pull()
+        with transport:
+            self.assertEqual(self.execute(), 0)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual([args[4] for args, _ in self.writes()], ["recovery_a"])
+        self.assertEqual(self.host.slot, "a")
+        for name, original in originals.items():
+            record = self.flow.state["partitions"][name]
+            self.assertEqual((self.flow.folder / record["backup"]).read_bytes(), original)
+        calls = [args for args, _ in self.host.calls]
+        pulls = [i for i, args in enumerate(calls) if args[3:4] == ["pull"]]
+        self.assertEqual(len(pulls), 3)
+        between = calls[pulls[0] + 1:pulls[1]]
+        for command in (["shell", "getprop"], ["shell", "id", "-u"],
+                        ["shell", "sha256sum", failures[0][4]],
+                        ["shell", "sha256sum", "/dev/block/by-name/recovery_b"]):
+            self.assertTrue(any(args[3:] == command for args in between), command)
+        log = (self.flow.folder / "recovery-install.log").read_text(encoding="utf-8")
+        self.assertIn("Backup pull retry 1/2", log)
+        self.assertIn(f"'partial_bytes': {len(self.data) * 40 // 100}", log)
+        self.assertIn("'free_bytes':", log)
+        self.assertIn("'exit_code': 1", log)
+
+    def test_persistent_progress_only_pull_is_bounded_and_never_flashes(self):
+        failures, transport = self.fail_pull(persistent=True)
+        with transport, self.assertRaisesRegex(recovery.RecoveryError, "attempt 3/3"):
+            self.execute()
+        self.assertEqual(len(failures), 3)
+        self.assertFalse(self.writes())
+        self.assertEqual(self.flow.state["phase"], "backup_transfer")
+        self.assertEqual(self.flow.state["backup_transfer"]["exit_code"], 1)
+        self.assertFalse(list(self.flow.folder.glob("*.before-install.img")))
+        self.assertTrue(list(self.flow.folder.glob("*.part")))
+
+    def test_silent_pull_failure_retries_with_english_message(self):
+        self.flow.lang = "en"
+        failures, transport = self.fail_pull(stderr="")
+        with transport:
+            self.assertEqual(self.execute(), 0)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("Backup download failed. Rechecking TWRP, phone, slot and source hash", sys.stdout.getvalue())
+
+    def test_explicit_pull_file_error_is_not_retried(self):
+        failures, transport = self.fail_pull(stderr="adb: error: cannot create file: Permission denied")
+        with transport, self.assertRaisesRegex(recovery.RecoveryError, "attempt 1/3"):
+            self.execute()
+        self.assertEqual(len(failures), 1)
+        self.assertFalse(self.writes())
+
+    def test_changed_ram_source_stops_before_second_pull(self):
+        failures, transport = self.fail_pull(after=lambda path: self.host.temporary.update({path: b"changed"}))
+        with transport, self.assertRaisesRegex(recovery.RecoveryError, "Original recovery changed"):
+            self.execute()
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(sum(args[3:4] == ["pull"] for args, _ in self.host.calls), 1)
+        self.assertFalse(self.writes())
+
+    def test_changed_partition_stops_before_second_pull(self):
+        failures, transport = self.fail_pull(after=lambda _: self.host.partitions.update({"recovery_a": b"changed"}))
+        with transport, self.assertRaisesRegex(recovery.RecoveryError, "Original recovery changed"):
+            self.execute()
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(sum(args[3:4] == ["pull"] for args, _ in self.host.calls), 1)
+        self.assertFalse(self.writes())
+
+    def test_slot_change_after_failed_pull_stops_before_second_pull(self):
+        failures, transport = self.fail_pull(after=lambda _: self.host.use_slot("a"))
+        with transport, self.assertRaisesRegex(recovery.RecoveryError, "identity mismatch"):
+            self.execute()
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(sum(args[3:4] == ["pull"] for args, _ in self.host.calls), 1)
+        self.assertFalse(self.writes())
+
+    def test_other_phone_after_failed_pull_stops_before_second_pull(self):
+        failures, transport = self.fail_pull(after=lambda _: setattr(self.host, "other_serial", True))
+        with transport, self.assertRaisesRegex(recovery.RecoveryError, "Another phone"):
+            self.execute()
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(sum(args[3:4] == ["pull"] for args, _ in self.host.calls), 1)
+        self.assertFalse(self.writes())
+
+    def test_no_host_space_stops_before_pull(self):
+        with patch.object(recovery.shutil, "disk_usage", return_value=SimpleNamespace(free=0)), \
+                self.assertRaisesRegex(recovery.RecoveryError, "Not enough host disk space"):
+            self.execute()
+        self.assertFalse(any(args[3:4] == ["pull"] for args, _ in self.host.calls))
+        self.assertFalse(self.writes())
+
+    def test_host_disk_full_after_partial_pull_stops_before_retry(self):
+        failures, transport = self.fail_pull()
+        with transport, patch.object(recovery.shutil, "disk_usage", side_effect=[
+                SimpleNamespace(free=recovery.IMAGE_SIZE * 4), SimpleNamespace(free=0), SimpleNamespace(free=0)]), \
+                self.assertRaisesRegex(recovery.RecoveryError, "Not enough host disk space"):
+            self.execute()
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(sum(args[3:4] == ["pull"] for args, _ in self.host.calls), 1)
+        self.assertFalse(self.writes())
+
+    def test_host_storage_error_keeps_adb_exit_in_log_and_never_flashes(self):
+        failures, transport = self.fail_pull()
+        with transport, patch.object(recovery.shutil, "disk_usage", side_effect=[
+                SimpleNamespace(free=recovery.IMAGE_SIZE * 4), OSError("disk disconnected")]), \
+                self.assertRaisesRegex(recovery.RecoveryError, "Cannot inspect the host backup file"):
+            self.execute()
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(self.flow.state["backup_transfer"]["exit_code"], 1)
+        self.assertEqual(self.flow.state["backup_transfer"]["storage_error"], "disk disconnected")
+        self.assertFalse(self.writes())
 
     def test_lost_cleanup_reply_does_not_repeat_backup_or_flash(self):
         original, failed = self.host.run, []

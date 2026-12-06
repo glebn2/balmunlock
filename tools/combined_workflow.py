@@ -73,6 +73,9 @@ def combined(root, args, workflow_factory, banner_shown=False):
                 pass
         recovery.say(f"Связанный сценарий остановлен: {message}. Бэкапы сохранены; автоматического повторного анлока/flash нет.",
                      f"Combined workflow stopped: {message}. Backups retained; no automatic repeat unlock/flash.")
+        if recovery.folder and recovery.state.get("flash_may_have_changed"):
+            recovery.say(f"Для возврата recovery выберите пункт 4 и папку {recovery.folder}. Нужен fastboot или TWRP.",
+                         f"To restore recovery, choose option 4 and folder {recovery.folder}. Connect in fastboot or TWRP.")
         if args.verbose:
             print(str(error), flush=True)
         return 1

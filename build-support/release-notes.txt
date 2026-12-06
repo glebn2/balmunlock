@@ -1,22 +1,16 @@
-balmunlock 0.7.2 — handle ADB restarts during TWRP backup
+balmunlock 0.8.0 — recovery rollback and more resilient ADB transfers
 
-Fixes an interrupted recovery backup when TWRP restarts ADB during USB/MTP
-initialization. Read-only operations have bounded retries after rechecking
-the same phone, active slot and TWRP root access. Partial copies must still
-pass the full size and SHA-256 checks. Flash commands are never retried.
+- Backup downloads retry boundedly after ADB disconnects, read timeouts, or exit 1 with only progress/no explanation. Phone, slot and source hashes are checked before retrying.
+- Lost reboot replies are followed by destination checks rather than an immediate stop. Reboot commands are not blindly resent.
+- Menu option 4 restores original recovery partitions from a saved installation session, starting in bootloader fastboot or TWRP. Complete backups, the saved TWRP image, the same phone/slot and an unlocked bootloader are required.
+- Restore compares hashes, skips partitions already restored, verifies the result and keeps the active slot unchanged. Failed writes are not automatically repeated.
+- CLI: --recover --recovery-session "path to session directory". Existing --recover without that option still handles unlock recovery.
+- Russian and English prompts and documentation updated.
 
-The both option installs TWRP in recovery_a and recovery_b without changing
-the active slot. Both full originals are saved and verified before any flash.
-Hardware-tested on A101BM running Android 17 with slot a active: the ADB
-restart was handled, both partitions were flashed and both hashes verified.
-354 host tests pass, including disconnect and partial-copy failure cases.
+The new restore workflow is covered by host-side fault-injection tests and frozen-app checks; hardware validation is still pending. It is not a recovery method for locked bootloaders or missing backups.
 
-Available through menu options 2 and 3. Current-slot default and explicit a/b
-selection remain available. The unlock paths are unchanged.
-Unlocking erases user data; installing TWRP on an unlocked phone does not.
-
-The Windows ZIP contains only the utility, runtime dependencies, USB preset
-and bundled TWRP 20261031. Keep sessions/ and recovery-sessions/ backups.
+Windows ZIP: utility, required runtime dependencies, USB preset and bundled TWRP 20261031 only. Preserve sessions/ and recovery-sessions/.
+Unlocking erases user data. Recovery installation/restoration does not request a data wipe.
 
 Bundled TWRP image SHA-256:
 acaa0293a06de39f4aca98af61e31fb7f56485828fa3f69179b10011f9993e08

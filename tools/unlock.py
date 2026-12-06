@@ -1268,16 +1268,23 @@ def main():
     parser.add_argument("--session", metavar="SERIAL_OR_KEY", help=help_text("выбрать сохранённый сеанс; legacy — старые файлы рядом с программой", "select a saved session; legacy selects older files beside the program"))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--unlock", action="store_true", help=help_text("перейти к разблокировке без стартового меню", "open the unlock workflow without the start menu"))
+    mode.add_argument("--restore-recovery", nargs="?", const="", type=str, help=help_text("восстановить recovery из папки сеанса", "restore recovery from a session directory"))
     mode.add_argument("--install-recovery", action="store_true", help=help_text("установить TWRP в текущий, выбранный или оба слота разблокированного A101BM/X01A, включая LineageOS", "install TWRP in the current, selected or both slots of an unlocked A101BM/X01A, including LineageOS"))
     mode.add_argument("--unlock-and-recovery", action="store_true", help=help_text("разблокировать загрузчик, затем установить TWRP на тот же телефон", "unlock the bootloader, then install TWRP on the same phone"))
     mode.add_argument("--check-recovery-image", action="store_true", help=help_text("проверить образ TWRP на ПК, без ADB/USB", "verify the TWRP image on the host, without ADB/USB"))
     parser.add_argument("--recovery-image", type=Path, help=help_text("путь к образу TWRP; для другой сборки выводится предупреждение", "TWRP image path; another build displays a warning"))
     mode.add_argument("--preflight", action="store_true", help=help_text("подробно проверить зависимости на ПК, без ADB/USB", "detailed host checks only; no ADB/USB"))
-    mode.add_argument("--recover", action="store_true", help=help_text("продолжить восстановление исходного раздела без нового анлока", "resume recovery of the original partition without a new unlock"))
+    mode.add_argument("--recover", action="store_true", help=help_text("восстановление анлока; с --recovery-session — возврат recovery", "unlock recovery; with --recovery-session, restore recovery partitions"))
     mode.add_argument("--prepare", action="store_true", help=help_text("подготовить DIAG и бэкапы, без метки и анлока", "prepare DIAG and backups without a marker or unlock"))
     mode.add_argument("--unlock-prepared", action="store_true", help=help_text("начать анлок из сохранённой подготовки; стирает данные", "START UNLOCK from saved preparation; erases user data"))
     mode.add_argument("--list-sessions", action="store_true", help=help_text("показать сохранённые сеансы без ADB/USB", "list saved sessions without ADB/USB access"))
+    parser.add_argument("--recovery-session", nargs="?", const="", help=help_text("папка сеанса TWRP для --recover; без пути — запросить", "TWRP session directory for --recover; omit path to be prompted"))
     args = parser.parse_args()
+    if args.recovery_session is not None:
+        if not args.recover or args.session:
+            parser.error(help_text("--recovery-session требует --recover и несовместим с --session",
+                                   "--recovery-session requires --recover and cannot be combined with --session"))
+        args.restore_recovery = args.recovery_session
     if args.recovery_image and not (args.install_recovery or args.unlock_and_recovery or args.check_recovery_image):
         parser.error(help_text("--recovery-image требует --install-recovery, --unlock-and-recovery или --check-recovery-image",
                                "--recovery-image requires --install-recovery, --unlock-and-recovery or --check-recovery-image"))
@@ -1298,22 +1305,29 @@ def main():
             return 1
     explicit_mode = any((args.unlock, args.install_recovery, args.unlock_and_recovery, args.preflight, args.recover,
                          args.prepare, args.unlock_prepared, args.list_sessions, args.session))
+    explicit_mode = explicit_mode or args.restore_recovery is not None
     if not explicit_mode:
         print(f"{APP_NAME} {VERSION}\n")
-        print(help_text("1. Только разблокировка загрузчика\n2. Только TWRP (нужен разблокированный загрузчик)\n3. Разблокировка + TWRP\nEnter — выход",
-                        "1. Unlock bootloader only\n2. TWRP only (unlocked bootloader required)\n3. Unlock + TWRP\nEnter to exit"))
+        print(help_text("1. Только разблокировка загрузчика\n2. Только TWRP (нужен разблокированный загрузчик)\n3. Разблокировка + TWRP\n4. Восстановить recovery из бэкапа\nEnter — выход",
+                        "1. Unlock bootloader only\n2. TWRP only (unlocked bootloader required)\n3. Unlock + TWRP\n4. Restore recovery from backup\nEnter to exit"))
         try:
             while True:
                 choice = input("> ").strip()
                 if choice in ("", "0"):
                     return 0
+                if choice == "4":
+                    args.restore_recovery = ""
+                    break
                 if choice in ("1", "2", "3"):
                     args.install_recovery = choice == "2"
                     args.unlock_and_recovery = choice == "3"
                     break
-                print(help_text("Введите 1, 2, 3 или нажмите Enter.", "Enter 1, 2, 3, or press Enter."))
+                print(help_text("Введите 1, 2, 3, 4 или нажмите Enter.", "Enter 1, 2, 3, 4, or press Enter."))
         except (EOFError, KeyboardInterrupt):
             return 0
+    if args.restore_recovery is not None:
+        from recovery_restore import run
+        return run(ROOT, args.restore_recovery or None, args.lang, args.verbose, not args.non_interactive)
     if args.install_recovery:
         if args.session:
             parser.error(help_text("--session относится к сеансам анлока, а не установке TWRP",
