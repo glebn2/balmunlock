@@ -491,18 +491,41 @@ class Workflow:
                 raise Stop("Timed out waiting for an authorized ADB device. No chkcode write attempted.")
             time.sleep(1)
 
-    def fastboot_present(self):
+    def _fastboot_rows(self):
         try:
             result = self.run(["fastboot", "devices"], timeout=5, check=False)
         except Stop:
-            return False
-        return result.returncode == 0 and [self.serial, "fastboot"] in devices(result.stdout)
+            return []
+        return devices(result.stdout) if result.returncode == 0 else []
+
+    def fastboot_present(self):
+        return [self.serial, "fastboot"] in self._fastboot_rows()
 
     def wait_fastboot(self, timeout=120):
-        deadline = time.monotonic() + timeout
+        started = time.monotonic()
+        deadline = started + timeout
+        unidentified_hint = False
+        other_hint = False
         while time.monotonic() < deadline:
-            if self.fastboot_present():
+            rows = self._fastboot_rows()
+            if [self.serial, "fastboot"] in rows:
                 return
+            if not unidentified_hint and time.monotonic() - started >= 5:
+                if any(len(row) == 2 and row[1] == "fastboot" and re.fullmatch(r"\?+", row[0]) for row in rows):
+                    self.say("Fastboot видит устройство без серийного номера (????). "
+                             "Переподключите USB-кабель, смените порт или проверьте драйвер WinUSB.",
+                             "Fastboot sees an unidentified device (????). "
+                             "Reconnect the USB cable, try another USB port, or check the WinUSB driver.")
+                    unidentified_hint = True
+            if not other_hint:
+                other = next((row[0] for row in rows if len(row) == 2 and row[1] == "fastboot"
+                              and row[0] != self.serial and not re.fullmatch(r"\?+", row[0])), None)
+                if other is not None:
+                    self.say(f"Fastboot видит другое устройство ({other}), ожидается {self.serial}. "
+                             "Оставьте подключённым только нужный телефон.",
+                             f"Fastboot sees another device ({other}), waiting for {self.serial}. "
+                             "Leave only the target phone connected.")
+                    other_hint = True
             time.sleep(1)
         raise Stop("Timed out waiting for the same serial in fastboot.")
 
@@ -735,9 +758,11 @@ class Workflow:
                  "Checking the bootloader. The phone will reboot into fastboot; unlocking has not started.")
         if os.name == "nt":
             self.say("Если понадобится драйвер: Zadig (https://zadig.akeo.ie/) → Device → Load Preset Device → "
-                     "tools/balmuda-fastboot.cfg → WinUSB для 18D1:D00D. Ожидаю подключение до 5 минут.",
+                     "tools/balmuda-fastboot.cfg → WinUSB для 18D1:D00D. Если после установки fastboot не появился, "
+                     "переподключите USB-кабель. Ожидаю подключение до 5 минут.",
                      "If a driver is needed: Zadig (https://zadig.akeo.ie/) > Device > Load Preset Device > "
-                     "tools/balmuda-fastboot.cfg > WinUSB for 18D1:D00D. Waiting up to 5 minutes.")
+                     "tools/balmuda-fastboot.cfg > WinUSB for 18D1:D00D. Reconnect the USB cable if fastboot "
+                     "does not appear after installation. Waiting up to 5 minutes.")
         else:
             self.say("Ожидаю fastboot до 5 минут. Если телефон не обнаружен, проверьте USB-права/udev для 18D1:D00D.",
                      "Waiting up to 5 minutes for fastboot. If missing, check USB permissions/udev for 18D1:D00D.")
@@ -749,9 +774,11 @@ class Workflow:
             except Stop as error:
                 if os.name == "nt":
                     self.say("Fastboot не обнаружен. Установите WinUSB для 18D1:D00D через "
-                             "Zadig → Device → Load Preset Device → tools/balmuda-fastboot.cfg.",
+                             "Zadig → Device → Load Preset Device → tools/balmuda-fastboot.cfg. "
+                             "Если драйвер уже установлен, переподключите USB-кабель или попробуйте другой порт.",
                              "Fastboot is not detected. Install WinUSB for 18D1:D00D using "
-                             "Zadig > Device > Load Preset Device > tools/balmuda-fastboot.cfg.")
+                             "Zadig > Device > Load Preset Device > tools/balmuda-fastboot.cfg. "
+                             "If the driver is already installed, reconnect the USB cable or try another port.")
                 else:
                     self.say("Fastboot не обнаружен. Проверьте USB-права/udev для 18D1:D00D и кабель.",
                              "Fastboot is not detected. Check USB permissions/udev for 18D1:D00D and the cable.")
@@ -765,6 +792,8 @@ class Workflow:
                              "return it to Android by holding its power button.")
                     raise
                 if again:
+                    self.say("Ожидаю fastboot до 5 минут... Если драйвер только что установлен, переподключите USB-кабель.",
+                             "Waiting up to 5 minutes for fastboot... If you just installed the driver, reconnect the USB cable.")
                     continue
                 raise Stop("Fastboot driver check failed before any chkcode write. "
                            "Install the bootloader driver, restart the phone into Android "
@@ -822,10 +851,13 @@ class Workflow:
                 raise Stop("DIAG identity is ambiguous or belongs to another phone. No retry of partition operations.")
             if os.name == "nt":
                 self.say("DIAG пока недоступен. Оставьте телефон подключённым. В Zadig (https://zadig.akeo.ie/) включите Options → List All Devices, "
-                         "выберите BALMUDA_Android (Interface 0), проверьте USB ID 0482:0A9D и установите WinUSB. "
-                         "Дождитесь завершения установки драйвера.",
+                         "выберите именно BALMUDA_Android (Interface 0), проверьте все три поля USB ID: 0482 0A9D 00 "
+                         "(не Interface 1 / 01 и не Interface 2 / 02) и установите WinUSB. Дождитесь завершения; "
+                         "если после установки DIAG не появился, переподключите USB-кабель.",
                          "DIAG is not accessible yet. Keep the phone connected. In Zadig (https://zadig.akeo.ie/) enable Options > List All Devices, "
-                         "select BALMUDA_Android (Interface 0), verify USB ID 0482:0A9D and install WinUSB. Wait for installation to finish.")
+                         "select BALMUDA_Android (Interface 0), verify all three USB ID boxes: 0482 0A9D 00 "
+                         "(not Interface 1 / 01 or Interface 2 / 02) and install WinUSB. Wait for installation to finish; "
+                         "reconnect the USB cable if DIAG is still not detected.")
             else:
                 self.say("DIAG пока недоступен. Проверьте USB-права/udev для 0482:0A9D, кабель и привязку qcserial.",
                          "DIAG is not accessible yet. Check USB permissions/udev for 0482:0A9D, the cable and qcserial binding.")
@@ -835,6 +867,7 @@ class Workflow:
             if not self.ask("После исправления введите yes для повторной проверки. Бэкап и метка пока не записываются. Проверить?",
                             "Enter yes after fixing the connection. No backup or marker write occurs during this check. Retry?"):
                 raise Declined("DIAG setup paused by the user; no marker write.")
+            self.say("Проверяю DIAG...", "Checking DIAG...")
 
     def activate_diag(self):
         self.say("Подготовка диагностического режима DIAG. Это может занять несколько минут; "
@@ -1326,6 +1359,9 @@ def main():
         except (EOFError, KeyboardInterrupt):
             return 0
     if args.restore_recovery is not None:
+        if args.session:
+            parser.error(help_text("--session относится к сеансам анлока, а не восстановлению recovery",
+                                   "--session is only used for unlock sessions, not recovery restore"))
         from recovery_restore import run
         return run(ROOT, args.restore_recovery or None, args.lang, args.verbose, not args.non_interactive)
     if args.install_recovery:

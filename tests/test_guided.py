@@ -302,9 +302,45 @@ class FastbootSetupRetryTests(WorkflowFixture):
         def installed():
             self.host.fastboot_delay = self.host.now
             return "yes"
-        with patch("builtins.input", side_effect=installed):
+        output = io.StringIO()
+        with patch("builtins.input", side_effect=installed), contextlib.redirect_stdout(output):
             self.flow.check_bootloader(identity)
         self.assertEqual(self.host.now, 300)
         self.assertEqual(sum(args == ["adb", "-s", "SERIAL", "reboot", "bootloader"]
                              for args, _ in self.host.calls), 1)
         self.assertFalse(self.flashed())
+        self.assertIn("Ожидаю fastboot до 5 минут...", output.getvalue())
+        self.assertIn("переподключите USB-кабель", output.getvalue())
+
+    def test_wait_fastboot_warns_once_on_unidentified_device(self):
+        self.flow.lang = "en"
+        self.flow.serial = "SERIAL"
+        original = self.host.run
+        def unidentified_then_ready(args, **kwargs):
+            if args == ["fastboot", "devices"] and self.host.now < 8:
+                return subprocess.CompletedProcess(args, 0, "????????????\tfastboot\n", "")
+            return original(args, **kwargs)
+        output = io.StringIO()
+        with patch.object(unlock.subprocess, "run", unidentified_then_ready), contextlib.redirect_stdout(output):
+            self.flow.wait_fastboot(timeout=20)
+        self.assertEqual(output.getvalue().count("(????)"), 1)
+
+    def test_diag_prompt_highlights_interface_zero_usb_id_and_shows_recheck(self):
+        self.flow.interactive = True
+        self.flow.lang = "en"
+        self.flow.serial = "SERIAL"
+        replies = iter([2, 0])
+        original = self.host.run
+        def probe(args, **kwargs):
+            result = original(args, **kwargs)
+            if args[0] == unlock.sys.executable and str(args[1]).endswith("diag_probe.py"):
+                result.returncode = next(replies)
+            return result
+        output = io.StringIO()
+        with patch.object(unlock.os, "name", "nt"), patch.object(unlock.subprocess, "run", probe), \
+                patch("builtins.input", return_value="yes"), contextlib.redirect_stdout(output):
+            self.flow.ensure_diag()
+        text = output.getvalue()
+        self.assertIn("0482 0A9D 00", text)
+        self.assertIn("Interface 0", text)
+        self.assertIn("Checking DIAG...", text)

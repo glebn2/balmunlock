@@ -32,9 +32,10 @@ class RecoveryReadInterrupted(RecoveryError):
 
 
 def adb_disconnected(result):
-    return result.returncode == 255 or re.search(
+    return result.returncode in (255, -1, 0xFFFFFFFF) or re.search(
         r"device offline|device .* not found|no devices/emulators found|"
-        r"error: closed|protocol fault|connection (?:reset|closed)",
+        r"error: closed|protocol fault|connection (?:reset|closed)|"
+        r"failed to read copy response|couldn't read from device",
         result.stdout + "\n" + result.stderr, re.I) is not None
 
 
@@ -168,7 +169,7 @@ class RecoveryInstaller:
                 self.log(f"Read-only ADB retry {attempt + 1}/2: {args[0:2]}")
                 self.check_twrp(timeout=30)
 
-    def connections(self, waiting=False):
+    def connections(self, waiting=False, expect_android=True):
         found = {}
         for program in ("adb", "fastboot"):
             output = self.run([program, "devices"], timeout=10, read_only=(program == "adb")).stdout
@@ -181,10 +182,15 @@ class RecoveryInstaller:
                 if (program == "fastboot" and len(fields) == 2
                         and fields[1] == "fastboot" and re.fullmatch(r"\?+", fields[0])):
                     if not waiting or self.serial is None:
+                        if expect_android:
+                            self.fail("Fastboot пока не прочитал серийный номер устройства. "
+                                      "Дождитесь подключения Android и повторите запуск.",
+                                      "Fastboot cannot read the device serial yet. "
+                                      "Wait for Android to connect and start again.")
                         self.fail("Fastboot пока не прочитал серийный номер устройства. "
-                                  "Дождитесь подключения Android и повторите запуск.",
+                                  "Переподключите USB-кабель или проверьте драйвер WinUSB для fastboot и повторите запуск.",
                                   "Fastboot cannot read the device serial yet. "
-                                  "Wait for Android to connect and start again.")
+                                  "Reconnect the USB cable or check the fastboot WinUSB driver and start again.")
                     self.log("Waiting for USB re-enumeration; unidentified fastboot handle is not a device identity.")
                     continue
                 if len(fields) < 2 or not valid_serial(fields[0]):
@@ -275,9 +281,9 @@ class RecoveryInstaller:
         self.bind_slot(props.get("ro.boot.slot_suffix"))
         is_stock = all(props.get(key) == value for key, value in STOCK_IDENTITIES[model].items())
         if require_stock and not is_stock:
-            self.fail("Для разблокировки нужен штатный Android 12 / 1.280. "
+            self.fail("Для разблокировки нужен штатный Android 12. "
                       "Для установки TWRP на кастомном Android выберите пункт 2.",
-                      "Unlocking requires stock Android 12 / 1.280. "
+                      "Unlocking requires stock Android 12. "
                       "Select option 2 to install TWRP on custom Android.")
         self.device_model = model
         self.android_build = props.get("ro.build.version.incremental", "")
@@ -398,7 +404,7 @@ class RecoveryInstaller:
 
     def check_backup_source(self, partition, temporary, before):
         staged = self.adb_read("shell", "sha256sum", temporary, timeout=120).stdout.split()
-        if staged != [before, temporary] or self.block_hash(partition) != before:
+        if len(staged) != 2 or staged[0].lower() != before or staged[1] != temporary or self.block_hash(partition) != before:
             self.fail("Исходный recovery изменился или прочитан с ошибкой. Запись запрещена.",
                       "Original recovery changed or was read incorrectly. No flash allowed.")
 
@@ -419,12 +425,16 @@ class RecoveryInstaller:
                             remote_file=temporary, expected_sha256=before,
                             partial_bytes=partial, free_bytes=free,
                             status="starting")
-            self.save("backup_transfer", current_partition=partition, backup_transfer=transfer)
-            self.log(f"Backup pull: {transfer}")
             # A partial file will be removed before restarting, releasing its space.
             if free + partial < IMAGE_SIZE:
+                try:
+                    self.log(f"Backup pull insufficient space: {transfer}")
+                except OSError:
+                    pass
                 self.fail("Недостаточно места на ПК для бэкапа recovery. Запись запрещена.",
                           "Not enough host disk space for the recovery backup. No flash allowed.")
+            self.save("backup_transfer", current_partition=partition, backup_transfer=transfer)
+            self.log(f"Backup pull: {transfer}")
             target.unlink(missing_ok=True)
             try:
                 result = self.adb("pull", temporary, str(target), timeout=180, check=False, read_only=True)
@@ -439,8 +449,11 @@ class RecoveryInstaller:
                                 free_bytes=shutil.disk_usage(self.folder).free)
             except (OSError, ValueError) as error:
                 transfer["storage_error"] = str(error)
-            self.log(f"Backup pull result: {transfer}")
-            self.save("backup_transfer", backup_transfer=transfer)
+            try:
+                self.log(f"Backup pull result: {transfer}")
+                self.save("backup_transfer", backup_transfer=transfer)
+            except OSError as error:
+                transfer.setdefault("storage_error", str(error))
             if "storage_error" in transfer:
                 self.fail("Не удалось проверить файл бэкапа на ПК. Подробности в журнале. Запись запрещена.",
                           "Cannot inspect the host backup file. See the operation log. No flash allowed.")
@@ -589,9 +602,9 @@ class RecoveryInstaller:
         shutil.copyfile(source, image)
         self.check_selected_image(image)
         self.say("Проверяю разблокировку и соединение с загрузчиком. При необходимости установите драйвер fastboot "
-                 "18D1:D00D (Windows: WinUSB, preset tools/balmuda-fastboot.cfg). Ожидание до 5 минут.",
+                 "18D1:D00D (Windows: WinUSB, preset tools/balmuda-fastboot.cfg) и переподключите USB-кабель. Ожидание до 5 минут.",
                  "Checking the unlocked bootloader. If needed, install the 18D1:D00D fastboot driver "
-                 "(Windows: WinUSB, tools/balmuda-fastboot.cfg preset). Waiting up to 5 minutes.")
+                 "(Windows: WinUSB, tools/balmuda-fastboot.cfg preset) and reconnect the USB cable. Waiting up to 5 minutes.")
         self.save("bootloader_requested")
         self.reboot_checked("adb", "bootloader")
         self.check_bootloader(allow_slot_switch=True)

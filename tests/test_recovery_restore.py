@@ -161,3 +161,75 @@ class RestoreTests(unittest.TestCase):
             self.execute()
         self.assertFalse(self.writes())
         self.assertEqual(sum(args[3:4] == ["reboot"] for args, _ in self.host.calls), 1)
+
+    def test_relative_dotdot_session_path_is_accepted(self):
+        self.prepare()
+        dotdot = self.flow.folder.parent / ".." / self.flow.folder.parent.name / self.flow.folder.name
+        fresh = fixture.recovery.RecoveryInstaller(self.root, lang="en")
+        recovery_restore.load_session(fresh, dotdot)
+        self.assertEqual(fresh.folder, self.flow.folder)
+
+    def test_single_quoted_interactive_path_is_accepted(self):
+        originals = self.prepare()
+        with patch("builtins.input", side_effect=[f"'{self.flow.folder}'", "yes"]):
+            self.assertEqual(recovery_restore.run(self.root, None, "en", False, True), 0)
+        self.assertEqual(self.host.partitions, originals)
+
+    def test_missing_original_sha256_fails_cleanly_without_keyerror(self):
+        import json
+        self.prepare()
+        receipt = self.flow.folder / "state.json"
+        state = json.loads(receipt.read_text(encoding="utf-8"))
+        del state["partitions"]["recovery_a"]["original_sha256"]
+        receipt.write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(recovery_restore.run(self.root, str(self.flow.folder), "en", False, True), 1)
+        self.assertFalse(self.host.calls)
+
+    def test_verbose_restore_error_prints_technical_detail(self):
+        import contextlib, io
+        out = io.StringIO()
+        missing = self.root / "does-not-exist"
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(recovery_restore.run(self.root, str(missing), "ru", True, True), 1)
+        self.assertIn("does-not-exist", out.getvalue())
+
+    def test_restore_prints_progress_and_flash_warning(self):
+        import contextlib, io
+        self.prepare()
+        self.flow.lang = "en"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            recovery_restore.restore(self.flow)
+        text = out.getvalue()
+        self.assertIn("Restoring recovery_a from backup; do not disconnect USB.", text)
+        self.assertIn("Keep Read Only", text)
+
+    def test_restore_after_slot_switch_warns_about_initial_slot(self):
+        import contextlib, io
+        self.prepare()
+        self.flow.lang = "en"
+        self.flow.state["initial_slot"] = "a"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            recovery_restore.restore(self.flow)
+        self.assertIn("slot a", out.getvalue())
+
+    def test_restore_recovery_rejects_session_flag(self):
+        import unlock
+        with patch("sys.argv", ["unlock.py", "--restore-recovery", "saved-folder", "--session", "legacy"]), \
+                self.assertRaises(SystemExit):
+            unlock.main()
+
+    def test_restore_unidentified_fastboot_does_not_ask_for_android(self):
+        self.prepare()
+        self.flow.lang = "en"
+        original = self.host.run
+        def unidentified(args, **kwargs):
+            if args == ["fastboot", "devices"]:
+                return fixture.recovery.subprocess.CompletedProcess(args, 0, "????????????\tfastboot\n", "")
+            return original(args, **kwargs)
+        with patch.object(fixture.recovery.subprocess, "run", side_effect=unidentified), \
+                self.assertRaises(fixture.recovery.RecoveryError) as error:
+            recovery_restore.restore(self.flow)
+        self.assertNotIn("Android", str(error.exception))
+        self.assertIn("Reconnect the USB cable", str(error.exception))

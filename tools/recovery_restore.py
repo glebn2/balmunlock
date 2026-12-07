@@ -1,7 +1,11 @@
 """Explicit recovery rollback from an existing, validated installer session."""
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 
+import runtime_paths
 from recovery_install import RecoveryInstaller, RecoveryError
 from recovery_image import IMAGE_SIZE, file_hash
 from session_store import regular_path, valid_serial, directory_key
@@ -9,8 +13,27 @@ from session_lock import session_lock
 from ui_language import error_message
 
 
+def _clean_input_path(raw):
+    value = raw.strip()
+    while len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        value = value[1:-1].strip()
+    return value
+
+
+def _normalize_session_folder(folder):
+    raw = Path(folder)
+    candidate = Path(os.path.abspath(str(raw)))
+    if not raw.is_absolute() and not candidate.exists():
+        launch_cwd = getattr(runtime_paths, "LAUNCH_CWD", None)
+        if launch_cwd is not None:
+            alternate = Path(os.path.abspath(str(Path(launch_cwd) / raw)))
+            if alternate.exists():
+                candidate = alternate
+    return candidate
+
+
 def load_session(flow, folder):
-    folder = Path(folder).absolute()
+    folder = _normalize_session_folder(folder)
     regular_path(folder)
     receipt = folder / "state.json"
     regular_path(receipt)
@@ -39,57 +62,97 @@ def load_session(flow, folder):
         raise RecoveryError("Missing backup records", "Нет записей о бэкапах")
     for name in flow.partitions:
         record = state.get("partitions", {}).get(name, {})
-        if not isinstance(record, dict) or record.get("backup") != name + ".before-install.img" or record.get("original_bytes") != IMAGE_SIZE:
+        expected_hash = record.get("original_sha256") if isinstance(record, dict) else None
+        if (not isinstance(record, dict) or record.get("backup") != name + ".before-install.img" or
+                record.get("original_bytes") != IMAGE_SIZE or
+                not isinstance(expected_hash, str) or re.fullmatch(r"[0-9a-f]{64}", expected_hash) is None):
             raise RecoveryError("Complete recovery backups required", "Нужны полные бэкапы всех выбранных recovery")
         path = folder / record["backup"]
         regular_path(path)
         regular_path(path.with_suffix(".img.sha256"))
+        if path.stat().st_size != IMAGE_SIZE:
+            raise RecoveryError(f"The {name} host backup size is invalid. No flash allowed.",
+                                f"Размер бэкапа {name} на ПК не совпадает с ожидаемым. Запись запрещена.")
         digest = file_hash(path)
         if path.with_suffix(".img.sha256").read_text(encoding="ascii").split() != [digest, path.name]:
             raise RecoveryError("Backup checksum file mismatch", "Контрольная сумма бэкапа не совпала")
-    flow.check_backups()
+        if digest != expected_hash:
+            raise RecoveryError(f"The {name} host backup changed. No flash allowed.",
+                                f"Бэкап {name} на ПК изменился. Запись запрещена.")
 
 
 def restore(flow):
+    if any(shutil.which(tool) is None for tool in ("adb", "fastboot")):
+        flow.fail("Не найдены ADB/fastboot. Проверьте файлы программы.", "ADB/fastboot not found. Check the app files.")
     flow.clean_unlock_session()
-    found = flow.connections()
+    flow.say("Проверяю подключение телефона (нужен загрузчик fastboot или TWRP)...",
+             "Checking phone connection (bootloader fastboot or TWRP required)...")
+    found = flow.connections(expect_android=False)
     modes = found.get(flow.serial)
     if modes not in ({"fastboot"}, {"recovery"}):
         raise RecoveryError("Connect the same phone in bootloader or TWRP",
                             "Подключите тот же телефон в загрузчике или TWRP")
     if modes == {"recovery"}:
+        flow.say("Телефон в TWRP. Перевожу в загрузчик для проверки разблокировки и слота...",
+                 "Phone is in TWRP. Rebooting to bootloader to verify unlock state and active slot...")
         flow.check_twrp()
         flow.reboot_checked("adb", "bootloader")
+    flow.say("Проверяю загрузчик и активный слот. При необходимости установите драйвер fastboot 18D1:D00D "
+             "(Windows: WinUSB, preset tools/balmuda-fastboot.cfg) и переподключите кабель. Ожидание до 5 минут...",
+             "Checking bootloader and active slot. If needed, install the 18D1:D00D fastboot driver "
+             "(Windows: WinUSB, tools/balmuda-fastboot.cfg preset) and reconnect the cable. Waiting up to 5 minutes...")
     flow.check_bootloader()
     image = flow.folder / "recovery.img"
     regular_path(image)
     flow.check_selected_image(image)
+    flow.say("Временно загружаю сохранённый TWRP для сверки разделов recovery. При вопросе на экране выберите Keep Read Only.",
+             "Temporarily booting the saved TWRP to compare recovery hashes. Select Keep Read Only if prompted on the phone.")
     flow.fb("boot", str(image), timeout=120)
     flow.check_twrp()
+    flow.say("Сверяю хеши текущих разделов recovery с бэкапами...",
+             "Comparing current recovery partitions against backups...")
     expected = {p: flow.state["partitions"][p]["original_sha256"] for p in flow.partitions}
     pending = [p for p in flow.partitions if flow.block_hash(p) != expected[p]]
     if pending:
+        flow.say(f"Отличаются разделы: {', '.join(pending)}. Перезагружаю в загрузчик для восстановления...",
+                 f"Partitions differing from backup: {', '.join(pending)}. Rebooting to bootloader to restore...")
         flow.reboot_checked("adb", "bootloader")
         for partition in pending:
             flow.check_bootloader()
             flow.check_backups()
+            flow.say(f"Восстанавливаю {partition} из бэкапа; не отключайте USB-кабель.",
+                     f"Restoring {partition} from backup; do not disconnect USB.")
             with flow.signals.defer():
                 flow.save("recovery_restore_started", restore_partition=partition)
                 flow.fb("flash", partition, str(flow.folder / flow.state["partitions"][partition]["backup"]), timeout=None)
                 flow.save("recovery_restore_written", restore_partition=partition)
             flow.signals.checkpoint()
         # Verify through the saved RAM-boot image even if the original is stock recovery.
+        flow.say("Запись завершена. Временно загружаю TWRP для проверки хешей восстановленных recovery...",
+                 "Write finished. Temporarily booting TWRP to verify restored recovery hashes...")
         flow.check_selected_image(image)
         flow.fb("boot", str(image), timeout=120)
         flow.check_twrp()
+    else:
+        flow.say("Разделы recovery уже совпадают с бэкапами; повторная запись не требуется.",
+                 "Recovery partitions already match backups; no write needed.")
     for partition, digest in expected.items():
         if flow.block_hash(partition) != digest:
             raise RecoveryError("Restored recovery hash mismatch", "Хеш восстановленного recovery не совпал")
     flow.save("recovery_restore_verified", restored_partitions=flow.partitions)
-    flow.say("Исходные recovery восстановлены и проверены. Активный слот не менялся. "
-             "Телефон во временном TWRP; для Android выберите Reboot → System.",
-             "Original recovery partitions restored and verified. Active slot unchanged. "
-             "Phone is in temporary TWRP; choose Reboot -> System for Android.")
+    initial_slot = flow.state.get("initial_slot")
+    if initial_slot in ("a", "b") and initial_slot != flow.slot:
+        flow.say(f"Исходные recovery восстановлены и проверены. Активный слот {flow.slot} не менялся. "
+                 f"Прежний Android находился в слоте {initial_slot}; перед его запуском верните этот активный слот. "
+                 "Телефон во временном TWRP.",
+                 f"Original recovery partitions restored and verified. Active slot {flow.slot} is unchanged. "
+                 f"The previous Android was in slot {initial_slot}; select that active slot before booting it. "
+                 "Phone is in temporary TWRP.")
+    else:
+        flow.say("Исходные recovery восстановлены и проверены. Активный слот не менялся. "
+                 "Телефон во временном TWRP; для Android выберите Reboot → System.",
+                 "Original recovery partitions restored and verified. Active slot unchanged. "
+                 "Phone is in temporary TWRP; choose Reboot -> System for Android.")
 
 
 def run(root, folder=None, lang="ru", verbose=False, interactive=True):
@@ -102,7 +165,7 @@ def run(root, folder=None, lang="ru", verbose=False, interactive=True):
             if folder is None:
                 flow.say("Вставьте путь к папке сеанса recovery-sessions/.../<дата-id>:",
                          "Paste the recovery-sessions/.../<date-id> session directory:")
-                folder = input().strip().strip('"')
+                folder = _clean_input_path(input())
                 if not folder:
                     return 0
             load_session(flow, folder)
@@ -123,4 +186,6 @@ def run(root, folder=None, lang="ru", verbose=False, interactive=True):
                 pass
         flow.say(f"Восстановление остановлено: {message}. Сохраните бэкапы и журнал; повторной записи нет.",
                  f"Restore stopped: {message}. Keep backups and log; no automatic repeat write.")
+        if verbose:
+            print(str(error), flush=True)
         return 1

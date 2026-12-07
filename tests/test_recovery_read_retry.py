@@ -291,3 +291,48 @@ class ReadRetryTests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(recovery.RecoveryError):
                 self.flow.adb_read(*args)
         self.assertFalse(self.host.calls)
+
+    def test_windows_adb_pull_read_error_retries_and_succeeds(self):
+        failures, transport = self.fail_pull(stderr="adb: error: failed to read copy response\n")
+        with transport:
+            self.assertEqual(self.execute(), 0)
+        self.assertEqual(len(failures), 1)
+
+    def test_windows_unsigned_minus_one_exit_code_retries(self):
+        original, failures = self.host.run, []
+        def interrupted(args, **kwargs):
+            result = original(args, **kwargs)
+            if args[0] == "adb" and args[3:4] == ["pull"] and not failures:
+                failures.append(args)
+                result.returncode, result.stdout, result.stderr = 0xFFFFFFFF, "", ""
+            return result
+        with patch.object(recovery.subprocess, "run", side_effect=interrupted):
+            self.assertEqual(self.execute(), 0)
+        self.assertEqual(len(failures), 1)
+
+    def test_unwritable_disk_on_storage_error_still_fails_cleanly_without_flash(self):
+        failures, transport = self.fail_pull()
+        original_save = self.flow.save
+        def fail_after_pull(phase, **fields):
+            if phase == "backup_transfer" and fields.get("backup_transfer", {}).get("storage_error"):
+                raise OSError("drive gone")
+            return original_save(phase, **fields)
+        with transport, patch.object(recovery.shutil, "disk_usage", side_effect=[
+                SimpleNamespace(free=recovery.IMAGE_SIZE * 4), OSError("drive gone")]), \
+                patch.object(self.flow, "save", side_effect=fail_after_pull), \
+                self.assertRaisesRegex(recovery.RecoveryError, "Cannot inspect the host backup file"):
+            self.execute()
+        self.assertEqual(len(failures), 1)
+        self.assertFalse(self.writes())
+
+    def test_uppercase_sha256_from_twrp_is_accepted(self):
+        original = self.host.run
+        def uppercase(args, **kwargs):
+            result = original(args, **kwargs)
+            if args[3:5] == ["shell", "sha256sum"] and "/tmp/" in args[5]:
+                parts = result.stdout.split()
+                if len(parts) == 2:
+                    result.stdout = f"{parts[0].upper()}  {parts[1]}\n"
+            return result
+        with patch.object(recovery.subprocess, "run", side_effect=uppercase):
+            self.assertEqual(self.execute(), 0)

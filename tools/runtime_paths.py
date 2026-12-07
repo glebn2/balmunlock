@@ -4,7 +4,8 @@ from pathlib import Path
 import sys
 
 APP_NAME = "balmunlock"
-VERSION = "0.8.0"
+VERSION = "0.8.1"
+LAUNCH_CWD = Path.cwd()
 HELPERS = {
     "cve31317.py": "cve31317",
     "kdiag_shell.py": "kdiag_shell",
@@ -58,4 +59,6 @@ def configure_runtime():
         for directory in directories:
             if directory.is_dir():
                 _DLL_HANDLES.append(os.add_dll_directory(str(directory)))
+    global LAUNCH_CWD
+    LAUNCH_CWD = Path.cwd()
     os.chdir(root)

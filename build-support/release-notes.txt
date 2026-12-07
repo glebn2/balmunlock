@@ -1,13 +1,11 @@
-balmunlock 0.8.0 — recovery rollback and more resilient ADB transfers
+balmunlock 0.8.1 — driver guidance, recovery rollback polish, and cleaner docs
 
-- Backup downloads retry boundedly after ADB disconnects, read timeouts, or exit 1 with only progress/no explanation. Phone, slot and source hashes are checked before retrying.
-- Lost reboot replies are followed by destination checks rather than an immediate stop. Reboot commands are not blindly resent.
-- Menu option 4 restores original recovery partitions from a saved installation session, starting in bootloader fastboot or TWRP. Complete backups, the saved TWRP image, the same phone/slot and an unlocked bootloader are required.
-- Restore compares hashes, skips partitions already restored, verifies the result and keeps the active slot unchanged. Failed writes are not automatically repeated.
-- CLI: --recover --recovery-session "path to session directory". Existing --recover without that option still handles unlock recovery.
-- Russian and English prompts and documentation updated.
-
-The new restore workflow is covered by host-side fault-injection tests and frozen-app checks; hardware validation is still pending. It is not a recovery method for locked bootloaders or missing backups.
+- Bootloader check: print an explicit waiting message and USB cable reconnect hint when retrying fastboot detection instead of waiting 5 minutes silently; warn once if fastboot sees an unidentified (????) or wrong serial device.
+- DIAG setup: explicitly highlight BALMUDA_Android (Interface 0) and all three USB ID boxes (0482 0A9D 00, not Interface 1/2), suggest reconnecting USB if needed, and show feedback while rechecking DIAG.
+- Recovery restore (option 4): add clear step-by-step progress messages (including "do not disconnect USB" before each flash), support relative paths with ".." and PowerShell single-quoted paths, resolve relative CLI paths from the caller directory, print technical errors with --verbose, validate original_sha256 before hashing, avoid double hashing 96 MiB backups, warn when restoring after a slot-switched install, and clarify fastboot serial-read errors.
+- CLI: reject incompatible --restore-recovery --session combinations consistently with --recover --recovery-session.
+- ADB backup downloads: check free disk space before writing state, tolerate host disk disconnects when logging storage errors, and recognize Windows -1/0xFFFFFFFF exit codes and common adb pull read disconnects.
+- Documentation: simplified and reorganized Russian and English READMEs; clarified stock Android 12 (1.220–1.280) unlock support and backup directory layout.
 
 Windows ZIP: utility, required runtime dependencies, USB preset and bundled TWRP 20261031 only. Preserve sessions/ and recovery-sessions/.
 Unlocking erases user data. Recovery installation/restoration does not request a data wipe.
