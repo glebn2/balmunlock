@@ -32,9 +32,6 @@ def main():
         windows = os.environ["SystemRoot"]
         env["PATH"] = os.pathsep.join([str(Path(windows) / "System32"), windows])
         exe = app / "balmunlock.exe"
-        driver = app / "_internal" / "FastbootDriver.exe"
-        # Invalid serial is rejected before SetupAPI. No UAC, PnP lookup or device I/O.
-        run(driver, "--probe", "invalid/serial", expected=14)
 
         def run(*command, expected=0, input=None):
             result = subprocess.run([str(x) for x in command], cwd=caller, env=env,
@@ -43,6 +40,10 @@ def main():
             if result.returncode != expected:
                 raise AssertionError(f"{command}: exit={result.returncode}\n{result.stdout}\n{result.stderr}")
             return result.stdout + result.stderr
+
+        driver = app / "_internal" / "FastbootDriver.exe"
+        # Invalid serial is rejected before SetupAPI. No UAC, PnP lookup or device I/O.
+        run(driver, "--probe", "invalid/serial", expected=14)
 
         from runtime_paths import VERSION
         assert f"balmunlock {VERSION}" in run(exe, "--version")
