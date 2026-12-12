@@ -137,6 +137,19 @@ class SessionRoutingTests(WorkflowFixture):
     def connect(self, serial, mode="adb"):
         self.enter(patch.object(unlock.Workflow, "connected_devices", return_value={serial: {mode}}))
 
+    def test_driver_hint_on_restart_never_selects_a_session_from_pnp(self):
+        self.store.create("OLD")
+        self.store.create("NEW")
+        conflict = lambda serial: ("oem9.inf", "other") if serial == "NEW" else None
+        with patch.object(self.flow, "connected_devices", side_effect=[{}, {"NEW": {"fastboot"}}]), \
+                patch.object(unlock, "wrong_winusb", side_effect=conflict), \
+                patch.object(self.flow, "choose_session", side_effect=AssertionError("Premature selection")), \
+                patch("builtins.input", return_value="yes") as answer:
+            self.assertTrue(self.flow.route_session(self.args))
+        answer.assert_called_once()
+        self.assertEqual(self.flow.session_serial, "NEW")
+        self.assertFalse(self.host.calls)
+
     def prepared_session(self, serial="SERIAL", phase="prepared", marker=False, reboot=False):
         session = self.store.create(serial)
         original = ORIGINAL

@@ -22,6 +22,7 @@ import time
 from chkcode_backup import checksum_path, load_backup, require_new_backup, save_backup
 from cve_cleanup import STATE_NAME, CleanupError, cleanup_pending, load_state as load_cleanup_state
 from device_policy import validate_identity
+from fastboot_driver import DriverHint, wrong_winusb
 from operation_signals import OperationSignals
 from session_lock import session_lock
 from session_store import SessionStore, valid_serial
@@ -48,6 +49,10 @@ class AlreadyUnlocked(Stop):
 
 
 class Declined(Stop):
+    pass
+
+
+class FastbootDriverConflict(Stop):
     pass
 
 
@@ -282,6 +287,17 @@ class Workflow:
                 self.bind_session(session)
                 return True
             if entries:
+                # A restart during driver setup can leave only a stale session menu.
+                # PnP evidence may explain an empty list, never select a session.
+                candidates = (entry.serial for entry in entries if entry.serial
+                              and (not self.initial_serial or self.initial_serial == entry.serial))
+                conflict = next(filter(None, map(wrong_winusb, candidates)), None)
+                if conflict:
+                    DriverHint(self.say, self.detail).explain(conflict, polling=False)
+                    if self.retry("Повторить поиск после выбора драйвера?", "Search again after selecting the driver?"):
+                        continue
+                    raise FastbootDriverConflict("Check the fastboot driver before selecting a session.",
+                                                 "Проверьте драйвер fastboot перед выбором сеанса.")
                 self.say("Телефон пока не обнаружен. Выберите сохранённый сеанс или повторите поиск после подключения.",
                          "No phone detected. Select a saved session, or search again after connecting a phone.")
                 session = self.choose_session(entries, allow_refresh=True) if self.interactive or len(entries) > 1 else entries[0]
@@ -504,12 +520,15 @@ class Workflow:
     def wait_fastboot(self, timeout=120):
         started = time.monotonic()
         deadline = started + timeout
+        driver = DriverHint(self.say, self.detail)
         unidentified_hint = False
         other_hint = False
         while time.monotonic() < deadline:
             rows = self._fastboot_rows()
             if [self.serial, "fastboot"] in rows:
                 return
+            if not rows:
+                driver.check(self.serial, time.monotonic() - started)
             if not unidentified_hint and time.monotonic() - started >= 5:
                 if any(len(row) == 2 and row[1] == "fastboot" and re.fullmatch(r"\?+", row[0]) for row in rows):
                     self.say("Fastboot видит устройство без серийного номера (????). "
@@ -527,6 +546,10 @@ class Workflow:
                              "Leave only the target phone connected.")
                     other_hint = True
             time.sleep(1)
+        if driver.conflict and not rows:
+            raise FastbootDriverConflict(
+                "Fastboot timed out. Select Android Bootloader Interface for 18D1:D00D in Device Manager.",
+                "Время ожидания истекло. Выберите Android Bootloader Interface для 18D1:D00D в Диспетчере устройств.")
         raise Stop("Timed out waiting for the same serial in fastboot.")
 
     def unlocked(self):
@@ -772,7 +795,9 @@ class Workflow:
                 self.wait_fastboot(timeout=300)
                 break
             except Stop as error:
-                if os.name == "nt":
+                if isinstance(error, FastbootDriverConflict):
+                    self.say(error.ru, str(error))
+                elif os.name == "nt":
                     self.say("Fastboot не обнаружен. Установите WinUSB для 18D1:D00D через "
                              "Zadig → Device → Load Preset Device → tools/balmuda-fastboot.cfg. "
                              "Если драйвер уже установлен, переподключите USB-кабель или попробуйте другой порт.",

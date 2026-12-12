@@ -14,6 +14,7 @@ import subprocess
 import time
 import uuid
 
+from fastboot_driver import DriverHint
 from operation_signals import OperationSignals
 from recovery_image import (IMAGE_SHA256, IMAGE_SIZE, STOCK_IDENTITIES,
                             file_hash, image_path, inspect_image)
@@ -202,7 +203,9 @@ class RecoveryInstaller:
         return found
 
     def wait(self, mode, timeout):
-        deadline = time.monotonic() + timeout
+        started = time.monotonic()
+        deadline = started + timeout
+        driver = DriverHint(self.say, self.log)
         while True:
             try:
                 found = self.connections(waiting=True)
@@ -210,7 +213,12 @@ class RecoveryInstaller:
                 found = {}
             if found.get(self.serial) == {mode}:
                 return
+            if mode == "fastboot" and not found:
+                driver.check(self.serial, time.monotonic() - started)
             if time.monotonic() >= deadline:
+                if not found and driver.conflict:
+                    self.fail("Выберите Android Bootloader Interface для 18D1:D00D в Диспетчере устройств.",
+                              "Select Android Bootloader Interface for 18D1:D00D in Device Manager.")
                 self.fail(f"Телефон не появился в режиме {mode}. Проверьте USB и драйвер.",
                           f"Timed out waiting for {mode}. Check USB and the driver.")
             time.sleep(2)

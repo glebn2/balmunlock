@@ -260,6 +260,20 @@ class FakeDevice:
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_bootloader_driver_conflict_never_passes_recovery_transport_check(self):
+        self.flow.serial = "SERIAL"
+        with patch.object(self.flow, "connections", return_value={}), \
+                patch("fastboot_driver.os") as platform, \
+                patch("fastboot_driver.wrong_winusb", return_value=("oem9.inf", "other")) as probe:
+            platform.name = "nt"
+            with self.assertRaisesRegex(recovery.RecoveryError, "Android Bootloader Interface"):
+                self.flow.wait("fastboot", 10)
+            self.assertEqual(sum("oem9.inf" in line for line in self.flow.events), 1)
+            probe.reset_mock()
+            with self.assertRaisesRegex(recovery.RecoveryError, "Timed out"):
+                self.flow.wait("recovery", 10)
+            probe.assert_not_called()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix=".test-balmunlock-", dir=ROOT)
         self.addCleanup(self.tmp.cleanup)
