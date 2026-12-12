@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 APP_NAME = "balmunlock"
-VERSION = "0.8.1"
+VERSION = "0.8.2-rc1"
 LAUNCH_CWD = Path.cwd()
 HELPERS = {
     "cve31317.py": "cve31317",

@@ -55,25 +55,32 @@
 <a id="drivers"></a>
 ### Драйверы (Zadig)
 
-Устанавливайте драйверы через [Zadig](https://zadig.akeo.ie/), когда утилита сама переведёт телефон в нужный режим:
+**В пунктах 1 и 3 просто дождитесь проверки fastboot.** Если нужный WinUSB уже есть на компьютере, но Windows выбрала другой драйвер, balmunlock предложит исправление. Нажмите **«Да»** в запросе Windows для `FastbootDriver.exe`. Оставьте телефон подключённым. Программа сама проверит связь и продолжит тот же сеанс.
+
+При первой установке дождитесь подсказки про [Zadig](https://zadig.akeo.ie/). Установите указанный драйвер и оставьте окно balmunlock открытым. Программа повторит поиск сама.
 
 | Режим | Что выбрать в Zadig | Драйвер |
 | --- | --- | --- |
 | **Fastboot** | `Device → Load Preset Device → tools/balmuda-fastboot.cfg` (USB ID `18D1:D00D`) | **WinUSB** |
 | **DIAG** | `Options → List All Devices` → **`BALMUDA_Android (Interface 0)`**, все три поля USB ID: **`0482` `0A9D` `00`** (**не** `Interface 1 / 01` и **не** `Interface 2 / 02`) | **WinUSB** |
 
-**Если Windows видит загрузчик, а balmunlock сообщает о другом GUID**, проверьте привязку драйвера. Windows может оставить прежний WinUSB даже после успешной установки пресета, особенно при подключении другого телефона.
+<details>
+<summary>Если автоматический выбор драйвера не сработал</summary>
+
+Windows может оставить прежний WinUSB даже после успешной установки пресета, особенно при подключении другого телефона.
 
 1. Оставьте подключённым только нужный телефон в fastboot. В Диспетчере устройств (`devmgmt.msc`) найдите Android. В *Свойства → Сведения → ИД оборудования* проверьте `USB\VID_18D1&PID_D00D`.
 2. Выберите *Обновить драйвер → Найти драйверы на этом компьютере → Выбрать из списка → Android Bootloader Interface*. Если его нет, нажмите *Установить с диска* и укажите `Android_Bootloader_Interface.inf`, созданный Zadig с пресетом выше. Номера `oem*.inf` на каждом ПК свои.
 3. Оставьте окно открытым. Программа продолжит проверку автоматически. Если время ожидания истекло и появился запрос повтора, введите `yes`. При необходимости переподключите USB-кабель, оставив телефон в fastboot.
 
-Программа сверяет интерфейс Windows выбранного телефона только для диагностики. Она сама не меняет драйверы и продолжит работу только после подтверждения серийного номера через fastboot.
+Автовыбор в интерактивной Windows-сборке применяется только при начальной проверке fastboot. Требуется один подходящий пакет из хранилища Windows и один подключённый загрузчик с ожидаемым серийным номером. Программа не удаляет другие пакеты. Для продолжения fastboot должен подтвердить серийный номер. При запуске из исходников или с `--non-interactive` автоматической установки нет.
+
+</details>
 
 <details>
 <summary>Запуск из исходников и сборка Windows EXE</summary>
 
-1. Установите [Python 3.13 x64](https://www.python.org/downloads/windows/) и [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows).
+1. Установите [Python 3.13 x64](https://www.python.org/downloads/windows/) и [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows). Для сборки Windows нужен штатный компилятор .NET Framework 4.x (`Framework64\v4.0.30319\csc.exe`).
 2. Распакуйте [Android Platform-Tools](https://developer.android.com/tools/releases/platform-tools) в `host-tools/platform-tools`.
 3. Создайте venv и установите зависимости:
 

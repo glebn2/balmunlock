@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import importlib.metadata
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -70,8 +71,8 @@ def main():
     output = ROOT / "dist" / f"balmunlock-v{VERSION}-windows-x64"
     if output.exists():
         raise FileExistsError(f"Refusing to reuse release directory: {output}")
-    work = (ROOT / ".build" / "pyinstaller").resolve()
-    frozen = (ROOT / ".build" / "frozen").resolve()
+    work = (ROOT / ".build" / "pyinstaller" / VERSION).resolve()
+    frozen = (ROOT / ".build" / "frozen" / VERSION).resolve()
     for target in (work, frozen):
         if not target.is_relative_to((ROOT / ".build").resolve()):
             raise ValueError(f"Build path outside intended directory: {target}")
@@ -79,6 +80,10 @@ def main():
                     "--workpath", str(work), "--distpath", str(frozen),
                     str(ROOT / "build-support" / "balmunlock.spec")], cwd=ROOT, check=True)
     shutil.copytree(frozen / "balmunlock", output)
+    compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
+                    "/out:" + str(output / "_internal" / "FastbootDriver.exe"),
+                    str(ROOT / "build-support" / "FastbootDriver.cs")], check=True)
     (output / "platform-tools").mkdir()
     with zipfile.ZipFile(platform_zip) as archive:
         for name in sorted(PLATFORM_FILES):

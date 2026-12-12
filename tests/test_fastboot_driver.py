@@ -55,6 +55,8 @@ class WinUSBTests(unittest.TestCase):
 
 
 class PollTests(WorkflowFixture):
+    isolate_bootloader_check = False
+
     def setUp(self):
         super().setUp()
         self.flow.serial = "SERIAL"
@@ -90,3 +92,50 @@ class PollTests(WorkflowFixture):
                     self.assertRaisesRegex(unlock.Stop, "same serial"):
                 self.flow.wait_fastboot(7)
         self.check.assert_not_called()
+
+    def test_interactive_bootloader_check_rebinds_then_requires_real_serial(self):
+        self.flow.interactive = True
+        self.host.properties["sys.boot_completed"] = "1"
+        self.host.fastboot_delay = 10
+        identity = {k: v for k, v in self.host.properties.items() if k.startswith("ro.")}
+        with patch.object(driver, "live_bootloaders", return_value=["SERIAL"]), \
+                patch.object(driver, "helper", side_effect=[0, 0]) as helper:
+            self.flow.check_bootloader(identity)
+        self.assertEqual(helper.call_args_list, [call("SERIAL", "--probe"), call("SERIAL", "--request")])
+        self.assertGreaterEqual(self.host.now, 10)
+        self.assertEqual(sum(args == ["adb", "-s", "SERIAL", "reboot", "bootloader"]
+                             for args, _ in self.host.calls), 1)
+        self.assertFalse(self.flashed())
+        self.assertTrue(any("Fastboot видит ваш телефон" in c.args[0] for c in self.flow.say.call_args_list))
+
+    def test_zadig_package_can_arrive_later(self):
+        self.flow.interactive = True
+        with patch.object(driver, "live_bootloaders", return_value=["SERIAL"]), \
+                patch.object(driver, "helper", side_effect=[10, 0, 0]) as helper, \
+                patch.object(self.flow, "_fastboot_rows",
+                             side_effect=lambda: [] if self.host.now < 14 else [["SERIAL", "fastboot"]]):
+            self.flow.wait_fastboot(20, setup_driver=True)
+        self.assertEqual(helper.call_args_list, [call("SERIAL", "--probe"), call("SERIAL", "--probe"),
+                                                 call("SERIAL", "--request")])
+        self.assertEqual(sum("Zadig" in c.args[0] for c in self.flow.say.call_args_list), 1)
+
+    def test_uac_cancel_or_success_without_transport_never_passes_or_reprompts(self):
+        self.flow.interactive = True
+        for status in (0, 13, 14, 15):
+            with self.subTest(status=status), patch.object(driver, "live_bootloaders", return_value=["SERIAL"]), \
+                    patch.object(driver, "helper", side_effect=[0, status]) as helper, \
+                    patch.object(self.flow, "_fastboot_rows", return_value=[]), \
+                    self.assertRaises(unlock.FastbootDriverConflict):
+                self.flow.wait_fastboot(16, setup_driver=True)
+            self.assertEqual(helper.call_args_list, [call("SERIAL", "--probe"), call("SERIAL", "--request")])
+        self.assertFalse(self.host.calls)
+
+    def test_no_elevation_for_wrong_device_or_unattended_or_later_wait(self):
+        with patch.object(driver, "helper") as helper, patch.object(self.flow, "_fastboot_rows", return_value=[]):
+            for targets, interactive, setup in (([], True, True), (["OTHER"], True, True),
+                                                (["SERIAL", "OTHER"], True, True),
+                                                (["SERIAL"], False, True), (["SERIAL"], True, False)):
+                self.flow.interactive = interactive
+                with patch.object(driver, "live_bootloaders", return_value=targets), self.assertRaises(unlock.Stop):
+                    self.flow.wait_fastboot(11, setup_driver=setup)
+        helper.assert_not_called()

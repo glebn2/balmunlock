@@ -517,18 +517,24 @@ class Workflow:
     def fastboot_present(self):
         return [self.serial, "fastboot"] in self._fastboot_rows()
 
-    def wait_fastboot(self, timeout=120):
+    def wait_fastboot(self, timeout=120, *, setup_driver=False):
         started = time.monotonic()
         deadline = started + timeout
-        driver = DriverHint(self.say, self.detail)
+        driver = DriverHint(self.say, self.detail, interactive=setup_driver and self.interactive)
         unidentified_hint = False
         other_hint = False
         while time.monotonic() < deadline:
             rows = self._fastboot_rows()
             if [self.serial, "fastboot"] in rows:
+                if driver.repaired:
+                    self.say("Драйвер исправлен. Fastboot видит ваш телефон.",
+                             "Driver fixed. Fastboot sees your phone.")
                 return
             if not rows:
+                attempted = driver.attempted
                 driver.check(self.serial, time.monotonic() - started)
+                if not attempted and driver.attempted:
+                    deadline = max(deadline, time.monotonic() + 30)
             if not unidentified_hint and time.monotonic() - started >= 5:
                 if any(len(row) == 2 and row[1] == "fastboot" and re.fullmatch(r"\?+", row[0]) for row in rows):
                     self.say("Fastboot видит устройство без серийного номера (????). "
@@ -780,19 +786,15 @@ class Workflow:
         self.say("Проверка загрузчика. Телефон перезагрузится в fastboot; анлок пока не начинается.",
                  "Checking the bootloader. The phone will reboot into fastboot; unlocking has not started.")
         if os.name == "nt":
-            self.say("Если понадобится драйвер: Zadig (https://zadig.akeo.ie/) → Device → Load Preset Device → "
-                     "tools/balmuda-fastboot.cfg → WinUSB для 18D1:D00D. Если после установки fastboot не появился, "
-                     "переподключите USB-кабель. Ожидаю подключение до 5 минут.",
-                     "If a driver is needed: Zadig (https://zadig.akeo.ie/) > Device > Load Preset Device > "
-                     "tools/balmuda-fastboot.cfg > WinUSB for 18D1:D00D. Reconnect the USB cable if fastboot "
-                     "does not appear after installation. Waiting up to 5 minutes.")
+            self.say("Проверяю драйвер fastboot. Если он уже есть на ПК, Zadig открывать не нужно.",
+                     "Checking the fastboot driver. If it is already on this PC, you can leave Zadig closed.")
         else:
             self.say("Ожидаю fastboot до 5 минут. Если телефон не обнаружен, проверьте USB-права/udev для 18D1:D00D.",
                      "Waiting up to 5 minutes for fastboot. If missing, check USB permissions/udev for 18D1:D00D.")
         self.run(["adb", "-s", self.serial, "reboot", "bootloader"])
         while True:
             try:
-                self.wait_fastboot(timeout=300)
+                self.wait_fastboot(timeout=300, setup_driver=True)
                 break
             except Stop as error:
                 if isinstance(error, FastbootDriverConflict):
