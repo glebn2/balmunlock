@@ -117,6 +117,53 @@ class ReadRetryTests(unittest.TestCase):
             return result
         return failures, patch.object(recovery.subprocess, "run", side_effect=interrupted)
 
+    def test_log_does_not_save_all_phone_properties(self):
+        self.host.props["unrelated.private.key"] = "TEST_PRIVATE_VALUE"
+        self.host.recovery_props["sys.usb.state"] = "mtp,adb"
+        self.assertEqual(self.execute(), 0)
+        log = (self.flow.folder / "recovery-install.log").read_text(encoding="utf-8")
+        self.assertNotIn("TEST_PRIVATE_VALUE", log)
+        self.assertIn("[sys.usb.state]: [mtp,adb]", log)
+
+    def test_adb_to_mtp_switch_before_backup(self):
+        self.host.mode = "recovery"
+        self.flow.serial = "SERIAL"
+        self.flow.slot = self.host.slot
+        original = self.host.run
+        transitions = []
+        def switching(args, **kwargs):
+            if args[3:] == ["shell", "getprop"]:
+                if 3 <= self.host.now < 4:
+                    transitions.append("disconnected")
+                    return recovery.subprocess.CompletedProcess(args, 1, "", "device offline")
+                mode = "adb" if self.host.now < 4 else "mtp,adb"
+                transitions.append(mode)
+                self.host.recovery_props.update({"sys.usb.state": mode, "sys.usb.config": mode})
+            return original(args, **kwargs)
+        with patch.object(recovery.subprocess, "run", side_effect=switching):
+            self.flow.check_twrp(settle_usb=True)
+        self.assertIn("disconnected", transitions)
+        self.assertEqual(transitions[-1], "mtp,adb")
+        self.assertLess(self.host.now, 8)
+        self.assertFalse(self.writes())
+
+    def test_no_mtp_is_allowed_after_a_bounded_grace_period(self):
+        self.host.mode = "recovery"
+        self.flow.serial = "SERIAL"
+        self.flow.slot = self.host.slot
+        self.host.recovery_props.update({"sys.usb.state": "adb", "sys.usb.config": "adb"})
+        self.flow.check_twrp(settle_usb=True)
+        self.assertEqual(self.host.now, 8)
+
+    def test_mismatched_usb_config_never_starts_backup(self):
+        self.host.mode = "recovery"
+        self.flow.serial = "SERIAL"
+        self.flow.slot = self.host.slot
+        self.host.recovery_props.update({"sys.usb.state": "adb", "sys.usb.config": "mtp,adb"})
+        with self.assertRaisesRegex(recovery.RecoveryError, "USB configuration"):
+            self.flow.check_twrp(timeout=5, settle_usb=True)
+        self.assertFalse(self.writes())
+
     def test_progress_only_exit_one_retries_and_verifies_both_from_a(self):
         self.host.use_slot("a")
         self.host.partitions["recovery_b"] = self.data  # Matches the actual support log.

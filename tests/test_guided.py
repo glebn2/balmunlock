@@ -26,6 +26,15 @@ class GuidedTests(WorkflowFixture):
         with patch("builtins.input", side_effect=answers):
             return self.flow.guided(self.args)
 
+    def test_rollback_that_observed_unlocked_does_not_prompt_for_unlock_again(self):
+        self.prepared()
+        self.flow.save_state("rollback_reboot_submitted", observed_unlocked=True, reboot_pending=False)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(self.guide([]), 0)
+        self.assertIn("пункт 2", output.getvalue())
+        self.assertFalse(self.host.calls)
+
     def test_unauthorized_adb_can_be_authorized_without_restarting(self):
         self.host.adb_rows = "SERIAL unauthorized\n"
         def authorize():

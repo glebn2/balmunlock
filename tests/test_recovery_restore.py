@@ -20,6 +20,51 @@ class RestoreTests(unittest.TestCase):
         recovery_restore.load_session(self.flow, self.flow.folder)
         return originals
 
+    def test_auto_select_only_matching_session_with_confirmation(self):
+        import shutil
+        from session_store import directory_key
+        originals = self.prepare()
+        foreign = self.flow.folder.parents[1] / directory_key("OTHER") / "session"
+        shutil.copytree(self.flow.folder, foreign)
+        with patch("builtins.input", side_effect=["yes"]) as prompt:
+            self.assertEqual(recovery_restore.run(self.root, None, "en"), 0)
+        prompt.assert_called_once()
+        self.assertEqual(self.host.partitions, originals)
+
+    def test_multiple_backups_require_choice_then_confirmation(self):
+        import shutil
+        self.prepare()
+        shutil.copytree(self.flow.folder, self.flow.folder.parent / "20250101T010101Z-00000000")
+        with patch("builtins.input", side_effect=["1", ""]) as prompt:
+            self.assertEqual(recovery_restore.run(self.root, None, "en"), 0)
+        self.assertEqual(prompt.call_count, 2)
+        self.assertFalse(self.writes())
+        self.assertTrue(all(a[1:] == ["devices"] for a, _ in self.host.calls))
+
+    def test_incomplete_sibling_prevents_silent_fallback(self):
+        self.prepare()
+        (self.flow.folder.parent / "unfinished").mkdir()
+        with patch("builtins.input", side_effect=["yes"]):
+            self.assertEqual(recovery_restore.run(self.root, None, "en"), 1)
+        self.assertFalse(self.writes())
+
+    def test_wrong_live_serial_cannot_select_manual_session(self):
+        self.prepare()
+        self.host.other_serial = True
+        with patch("builtins.input", side_effect=[str(self.flow.folder), "yes"]):
+            self.assertEqual(recovery_restore.run(self.root, None, "en"), 1)
+        self.assertFalse(self.writes())
+
+    def test_mutation_after_backup_verification_forbids_first_flash(self):
+        self.prepare()
+        original = self.flow.check_bootloader
+        def change_on_write(*args, **kwargs):
+            original(*args, **kwargs)
+            (self.flow.folder / "recovery_a.before-install.img.sha256").write_text("changed")
+        with patch.object(self.flow, "check_bootloader", side_effect=change_on_write), self.assertRaises(fixture.recovery.RecoveryError):
+            recovery_restore.restore(self.flow)
+        self.assertFalse(self.writes())
+
     def test_restores_both_and_verifies_original_hashes(self):
         originals = self.prepare()
         recovery_restore.restore(self.flow)
@@ -171,8 +216,11 @@ class RestoreTests(unittest.TestCase):
 
     def test_single_quoted_interactive_path_is_accepted(self):
         originals = self.prepare()
+        # A backup on a different drive isn't in the install directory.
+        elsewhere = self.root / "other-copy"
+        elsewhere.mkdir()
         with patch("builtins.input", side_effect=[f"'{self.flow.folder}'", "yes"]):
-            self.assertEqual(recovery_restore.run(self.root, None, "en", False, True), 0)
+            self.assertEqual(recovery_restore.run(elsewhere, None, "en", False, True), 0)
         self.assertEqual(self.host.partitions, originals)
 
     def test_missing_original_sha256_fails_cleanly_without_keyerror(self):

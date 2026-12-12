@@ -65,6 +65,32 @@ class PollTests(WorkflowFixture):
         self.enter(patch.object(driver, "os")).name = "nt"
         self.check = self.enter(patch.object(driver, "wrong_winusb", return_value=("oem9.inf", OTHER)))
 
+    def test_disconnect_between_list_and_state_query_is_repolled(self):
+        import subprocess
+        self.host.unlocked_at = 26
+        original = self.host.run
+        def disconnect(args, **kwargs):
+            if args[3:] == ["oem", "device-info"] and self.host.now == 0:
+                self.host.sleep(5)
+                self.host.fastboot_delay = 26
+                raise subprocess.TimeoutExpired(args, 5)
+            return original(args, **kwargs)
+        with patch.object(unlock.subprocess, "run", side_effect=disconnect):
+            self.flow.wait_unlocked(timeout=40)
+        self.assertEqual(self.host.now, 26)
+        self.assertTrue(all(a[1:] == ["devices"] or a[3:] in (["oem","device-info"], ["getvar","is-userspace"])
+                            for a, _ in self.host.calls))
+
+    def test_read_timeout_is_bounded_and_fastbootd_is_never_success(self):
+        self.host.unlocked_at = 0
+        self.host.userspace = True
+        with self.assertRaises(unlock.Stop):
+            self.flow.wait_unlocked(timeout=3)
+        with patch.object(self.flow, "unlocked", side_effect=unlock.CommandTimeout("slow")), self.assertRaises(unlock.Stop):
+            self.flow.wait_unlocked(timeout=4)
+        self.assertEqual(self.host.now, 7)
+        self.assertFalse(self.flashed())
+
     def test_warn_once_and_keep_waiting_for_real_fastboot(self):
         with patch.object(self.flow, "_fastboot_rows",
                           side_effect=lambda: [] if self.host.now < 13 else [["SERIAL", "fastboot"]]):

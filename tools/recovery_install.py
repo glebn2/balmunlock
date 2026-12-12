@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import time
+import tempfile
 import uuid
 
 from fastboot_driver import DriverHint
@@ -89,17 +90,35 @@ class RecoveryInstaller:
         if self.folder is None:
             self.events.append(record)
         else:
-            with (self.folder / "recovery-install.log").open("a", encoding="utf-8") as stream:
-                stream.write(record)
+            # A diagnostic failure after a successful flash must not mask its result.
+            # Saving the actual operation receipt remains mandatory.
+            path = self.folder / "recovery-install.log"
+            try:
+                regular_path(path)
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(record)
+            except (ValueError, OSError):
+                if not getattr(self, "_log_failed", False):
+                    self._log_failed = True
+                    self.say("Не удалось сохранить диагностический журнал recovery. Проверьте диск.",
+                             "Could not save the recovery log. Check host storage.")
 
     def save(self, phase, **fields):
         self.state.update(fields, phase=phase, serial=self.serial)
-        temporary = self.folder / "state.tmp"
-        with temporary.open("w", encoding="utf-8") as stream:
-            json.dump(self.state, stream, ensure_ascii=False, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, self.folder / "state.json")
+        receipt = self.folder / "state.json"
+        regular_path(receipt)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.folder,
+                                             prefix=".state-", suffix=".tmp", delete=False) as stream:
+                temporary = Path(stream.name)
+                json.dump(self.state, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, receipt)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     def run(self, args, timeout=15, check=True, read_only=False):
         self.signals.checkpoint()
@@ -110,15 +129,21 @@ class RecoveryInstaller:
                                     **self.signals.child_options())
         except subprocess.TimeoutExpired as error:
             self.log(f"TIMEOUT {list(map(str, args))}: {error}; stdout={error.stdout!r}; stderr={error.stderr!r}")
-            if read_only and str(args[0]) == "adb":
-                raise RecoveryReadInterrupted("ADB read timed out.", "Истекло время ожидания чтения ADB.") from error
+            if (read_only and str(args[0]) == "adb") or args == ["fastboot", "devices"]:
+                raise RecoveryReadInterrupted("USB read timed out.", "Истекло время ожидания ответа по USB.") from error
             raise RecoveryError(str(error), "Истекло время ожидания команды. Подробности в журнале.") from error
         except OSError as error:
             self.log(f"COMMAND ERROR {list(map(str, args))}: {error}")
             raise RecoveryError(str(error), "Не удалось выполнить команду. Проверьте USB, файлы программы и журнал.") from error
-        self.log(f"COMMAND {list(map(str, args))}\nEXIT {result.returncode}\n{result.stdout}\n{result.stderr}")
+        stdout = result.stdout
+        if args[0] == "adb" and args[3:] == ["shell", "getprop"]:
+            # Keep the USB transition evidence, not the phone's entire property set.
+            stdout = "\n".join(line for line in stdout.splitlines()
+                               if line.startswith(("[sys.usb.", "[sys.boot_completed]", "[init.svc.adbd]",
+                                                   "[ro.boot.slot_suffix]", "[ro.twrp.version]")))
+        self.log(f"COMMAND {list(map(str, args))}\nEXIT {result.returncode}\n{stdout}\n{result.stderr}")
         if self.verbose:
-            print(result.stdout + result.stderr, end="", flush=True)
+            print(stdout + result.stderr, end="", flush=True)
         if check and result.returncode:
             if read_only and str(args[0]) == "adb" and adb_disconnected(result):
                 raise RecoveryReadInterrupted("ADB disconnected during a read-only operation.",
@@ -368,13 +393,35 @@ class RecoveryInstaller:
                 self.save("slot_switch_verified", active_slot=self.slot)
             self.signals.checkpoint()
 
-    def check_twrp(self, timeout=120):
+    def check_twrp(self, timeout=120, *, settle_usb=False):
         deadline = time.monotonic() + timeout
+        adb_only_until = None
         while True:
             try:
                 self.wait("recovery", max(1, deadline - time.monotonic()))
-                self.check_twrp_identity()
-                return
+                props = self.check_twrp_identity()
+                if not settle_usb:
+                    return
+                # TWRP starts adbd before enabling MTP. The second USB enumeration
+                # can interrupt a 96 MiB pull even though "adb devices" was ready.
+                state = props.get("sys.usb.state", "")
+                config = props.get("sys.usb.config", state)
+                if not state and not config:
+                    return  # Older recoveries may not export these properties.
+                now = time.monotonic()
+                if state == config and "adb" in state.split(","):
+                    if state != "adb":
+                        self.log(f"TWRP USB ready: {state}")
+                        return
+                    if adb_only_until is None:
+                        self.log("TWRP USB adb only. Waiting briefly for MTP re-enumeration.")
+                        adb_only_until = now + 8
+                    if now >= adb_only_until:
+                        self.log("TWRP USB stayed adb only. Proceeding with verified identity.")
+                        return
+                if now >= deadline:
+                    self.fail("TWRP не завершил настройку USB.", "TWRP USB configuration did not settle.")
+                time.sleep(1)
             except RecoveryReadInterrupted:
                 if time.monotonic() >= deadline:
                     raise
@@ -394,8 +441,10 @@ class RecoveryInstaller:
                       "TWRP cannot read the partition. No privilege preparation will be attempted.")
         self.state.update(twrp_version=version, twrp_fingerprint=props.get("ro.vendor.build.fingerprint", ""))
         self.log(f"TWRP version: {version}; fingerprint: {props.get('ro.vendor.build.fingerprint', '')}")
+        return props
 
     def check_selected_image(self, path):
+        regular_path(path)
         inspect_image(path)
         if file_hash(path) != self.image_hash:
             self.fail("Выбранный образ изменился после подтверждения. Установка остановлена.",
@@ -478,8 +527,8 @@ class RecoveryInstaller:
                           f"(ADB: {result.returncode}, попытка {attempt}/3). Подробности в журнале.",
                           f"Cannot download the {partition} backup to the PC "
                           f"(ADB exit {result.returncode}, attempt {attempt}/3). See the operation log.")
-            self.say("Не удалось скачать бэкап. Проверю TWRP, телефон, слот и исходный хеш, "
-                     "затем повторю скачивание. Запись recovery ещё не начиналась.",
+            self.say(f"Копирование {partition} прервалось. Проверю телефон, TWRP, слот и хеш. "
+                     f"Повторю автоматически ({attempt + 1}/3). Запись recovery ещё не начиналась.",
                      "Backup download failed. Rechecking TWRP, phone, slot and source hash "
                      "before retrying the download. No recovery flash has started.")
             self.log(f"Backup pull retry {attempt}/2: {partition}")
@@ -499,8 +548,17 @@ class RecoveryInstaller:
             self.fail("Бэкап на ПК не совпадает с разделом. Запись запрещена.",
                       "Host backup does not match the partition. No flash allowed.")
         backup = target.with_suffix("")
+        # A hash read can hit cached pages. Flush both files before recording
+        # backup_verified or letting any partition write start.
+        with target.open("r+b") as stream:
+            os.fsync(stream.fileno())
+        if backup.exists() or backup.is_symlink():
+            self.fail("Файл бэкапа уже существует.", "Backup file already exists.")
         target.rename(backup)
-        (backup.with_suffix(".img.sha256")).write_text(f"{before}  {backup.name}\n", encoding="ascii")
+        with backup.with_suffix(".img.sha256").open("x", encoding="ascii") as stream:
+            stream.write(f"{before}  {backup.name}\n")
+            stream.flush()
+            os.fsync(stream.fileno())
         self.save_partition(partition, "backup_verified", original_sha256=before, backup=backup.name,
                   original_bytes=IMAGE_SIZE,
                   original_was_pinned_twrp=(before == IMAGE_SHA256),
@@ -512,7 +570,11 @@ class RecoveryInstaller:
         for partition in self.partitions:
             record = self.state["partitions"][partition]
             path = self.folder / record["backup"]
-            if path.stat().st_size != IMAGE_SIZE or file_hash(path) != record["original_sha256"]:
+            sidecar = path.with_suffix(".img.sha256")
+            regular_path(path)
+            regular_path(sidecar)
+            if (path.stat().st_size != IMAGE_SIZE or file_hash(path) != record["original_sha256"] or
+                    sidecar.read_text(encoding="ascii").split() != [record["original_sha256"], path.name]):
                 self.fail(f"Бэкап {partition} на ПК изменился. Запись запрещена.",
                           f"The {partition} host backup changed. No flash allowed.")
 
@@ -619,8 +681,9 @@ class RecoveryInstaller:
         self.say("Временно загружаю TWRP для сохранения recovery. При вопросе на экране выберите Keep Read Only.",
                  "Temporarily booting TWRP to back up recovery. Select Keep Read Only if prompted on the phone.")
         self.save("ram_boot_requested")
+        self.check_selected_image(image)
         self.fb("boot", str(image), timeout=120)
-        self.check_twrp()
+        self.check_twrp(settle_usb=True)
         originals = {partition: self.backup(partition) for partition in self.partitions}
         to_flash = [partition for partition in self.partitions if originals[partition] != self.image_hash]
         if to_flash:
@@ -640,7 +703,7 @@ class RecoveryInstaller:
                     self.save_partition(partition, "flash_command_completed")
                 self.signals.checkpoint()
             self.reboot_checked("fastboot", "recovery")
-            self.check_twrp()
+            self.check_twrp(settle_usb=True)
         else:
             self.say("Этот TWRP уже установлен; повторной записи не будет.",
                      "This TWRP is already installed; no repeat flash.")
@@ -682,7 +745,7 @@ def install(root, lang="ru", interactive=True, verbose=False, image=None):
             if flow.folder is not None:
                 flow.save("stopped", stopped_phase=flow.state.get("phase"), error=message, technical_error=str(error))
                 flow.log(f"STOP {type(error).__name__}: {error}")
-        except OSError:
+        except (OSError, ValueError):
             pass
         flow.say(f"Остановлено: {message}", f"Stopped: {message}")
         if verbose:
@@ -692,7 +755,7 @@ def install(root, lang="ru", interactive=True, verbose=False, image=None):
                      f"Backup, image and log: {flow.folder}. No automatic restore or repeat flash.")
             if flow.state.get("flash_may_have_changed"):
                 flow.say("Запись recovery могла начаться. Для возврата оригиналов запустите пункт 4 "
-                         "и укажите эту папку сеанса. Подключите телефон в fastboot или TWRP.",
+                         "и проверьте предложенный бэкап. Подключите телефон в fastboot или TWRP.",
                          "Recovery may have been written. To restore originals, choose menu option 4 "
-                         "and enter this session folder. Connect the phone in fastboot or TWRP.")
+                         "and check the suggested backup. Connect the phone in fastboot or TWRP.")
         return 1

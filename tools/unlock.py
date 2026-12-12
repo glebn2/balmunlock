@@ -52,6 +52,10 @@ class Declined(Stop):
     pass
 
 
+class CommandTimeout(Stop):
+    """A timed-out call is never evidence that a write failed."""
+
+
 class FastbootDriverConflict(Stop):
     pass
 
@@ -322,8 +326,9 @@ class Workflow:
                                     encoding="utf-8", errors="replace", timeout=timeout,
                                     **self.signals.child_options())
         except subprocess.TimeoutExpired as error:
-            self.detail(f"TIMEOUT {timeout}s: {args[0:3]}")
-            raise Stop(f"Command timed out ({timeout}s): {args[0:3]}",
+            operation = args[:5] if args[0] == "fastboot" and args[3:4] in (["getvar"], ["oem"]) else args[:3]
+            self.detail(f"TIMEOUT {timeout}s: {operation}")
+            raise CommandTimeout(f"Command timed out ({timeout}s): {operation}",
                        "Команда не завершилась за отведённое время. Проверьте подключение телефона; подробности в журнале.") from error
         except OSError as error:
             raise Stop(str(error), f"Не удалось запустить {args[0]}. Проверьте файлы сборки или зависимости по README.md.") from error
@@ -736,8 +741,14 @@ class Workflow:
     def wait_unlocked(self, timeout=300):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if self.fastboot_present() and self.unlocked() is True:
-                return
+            if self.fastboot_present():
+                # The device may leave the bus between enumeration and a query.
+                # Scope this catch to read-only queries, never the unlock or a flash.
+                try:
+                    if self.unlocked() is True and self.is_userspace() is False:
+                        return
+                except CommandTimeout as error:
+                    self.detail(f"Fastboot read timed out during re-enumeration. Waiting for the same device: {error}")
             # Some custom recoveries start immediately after the unlock wipe.
             # Return through ADB only for our device and verified marker, then
             # prove the actual unlocked state in fastboot before continuing.
@@ -1128,8 +1139,14 @@ class Workflow:
                 if self.recover():
                     self.say("Восстановление завершено. Проверьте экран телефона; бэкапы сохраните.",
                              "Recovery finished. Check the phone screen and retain the backups.")
-                    self.say("Если анлок ещё нужен, обычный следующий запуск предложит повторить его с этими бэкапами после проверки телефона.",
-                             "If unlocking is still needed, the next normal launch offers to retry using these backups after checking the phone.")
+                    if self.state.get("observed_unlocked") is True and not self.marker_possible:
+                        self.say("Загрузчик уже подтвердил разблокировку. Повторять её не нужно. "
+                                 "После настройки Android для установки TWRP выберите пункт 2.",
+                                 "The bootloader confirmed it is unlocked. Do not repeat the unlock. "
+                                 "After Android setup, use option 2 for TWRP.")
+                    else:
+                        self.say("Если анлок ещё нужен, обычный следующий запуск предложит повторить его с этими бэкапами после проверки телефона.",
+                                 "If unlocking is still needed, the next normal launch offers to retry using these backups after checking the phone.")
                     return 0
             except (Stop, OSError, ValueError) as error:
                 self.record_error(error)
@@ -1184,6 +1201,10 @@ class Workflow:
                             return 0
                         return self.guided_recover()
                     if phase in terminal:
+                        if phase in ("rollback_reboot_submitted", "recovery_reboot_submitted", "recovery_android_online") and self.state.get("observed_unlocked") is True:
+                            self.say("При восстановлении загрузчик подтвердил разблокировку. Для TWRP выберите пункт 2.",
+                                     "The bootloader reported unlocked during recovery. Use option 2 for TWRP.")
+                            return 0
                         if phase not in ("reboot_submitted", "already_unlocked") and not args.recover and not args.prepare:
                             if self.ask("Предыдущий откат завершён. Проверить телефон и повторить анлок, используя эти же "
                                         "оригинальные бэкапы? Если загрузчик уже открыт, повторного анлока не будет. "

@@ -111,12 +111,16 @@ The package bundles **TWRP 3.7.1_12-BALMUDA_Phone (20261031)** (`/data` decrypti
 - Afterward the phone stays in TWRP (choose **Reboot → System** for Android; if you switched slots manually, switch back before booting the previous OS).
 - **Custom TWRP build:** replace the single `.img` in `recovery/` or pass `--recovery-image PATH`. Offline image check: `.\balmunlock.exe --check-recovery-image`. [Manual instructions](recovery/INSTALL.md).
 
+TWRP may briefly reconnect over USB when it enables file transfer. If a download is interrupted, leave the cable connected. The program rechecks the phone, slot and original data before retrying. It verifies all selected backups before writing recovery.
+
 ### Restore recovery from backup (option 4)
 
 If a recovery flash was interrupted or you want to revert to your backup:
 1. Connect the same phone in **fastboot** or **TWRP**.
 2. Choose **option 4** (or run `.\balmunlock.exe --recover --recovery-session "path"` / `--restore-recovery "path"`).
-3. Paste the session directory path `recovery-sessions/device-…/<UTC>-<id>`.
+3. The app finds and verifies the connected phone's backups. Check the proposed date, build and partitions. If a list appears, enter a session number. If no local backup is available, paste a saved session folder path. Type `yes` to confirm or press Enter to cancel.
+
+   Backups reflect the contents at installation time. A `[TWRP: …]` label means the indicated partition already contained the selected TWRP. Returning to stock requires an earlier backup.
 4. The app checks the bootloader and backups, temporarily boots the saved TWRP, restores only differing partitions, and verifies hashes. The active slot does not change; the phone stays in temporary TWRP afterward.
 
 > Backups live under `recovery-sessions/device-…/<UTC>-<id>/`. When copying them to another drive, **keep the parent `device-…` directory together with `<UTC>-<id>`** — option 4 verifies that the parent directory matches the phone's serial.

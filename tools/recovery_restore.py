@@ -1,5 +1,6 @@
-"""Explicit recovery rollback from an existing, validated installer session."""
+"""Choose a matching, validated backup and require confirmation before recovery rollback."""
 import json
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -47,6 +48,8 @@ def load_session(flow, folder):
             not isinstance(targets, list) or not targets or
             any(name not in ("recovery_a", "recovery_b") for name in targets) or len(set(targets)) != len(targets)):
         raise RecoveryError("Invalid recovery session identity", "Некорректный сеанс recovery")
+    if flow.serial is not None and flow.serial != serial:
+        raise RecoveryError("Backup belongs to a different phone", "Бэкап относится к другому телефону")
     flow.serial, flow.slot, flow.initial_slot = serial, slot, slot
     flow.both_slots = len(targets) == 2
     if set(flow.partitions) != set(targets):
@@ -81,6 +84,72 @@ def load_session(flow, folder):
                                 f"Бэкап {name} на ПК изменился. Запись запрещена.")
 
 
+def session_label(folder, state):
+    try:
+        stamp = datetime.strptime(folder.name.split("-")[0], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+        when = stamp.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OSError, OverflowError):
+        when = folder.name
+    targets = " + ".join(state["target_partitions"])
+    same_image = [name for name in state["target_partitions"]
+                  if state["partitions"][name]["original_sha256"] == state["image_sha256"]]
+    label = f"{when}  {state.get('model', '')}  {state.get('android_build', '')}  {targets}"
+    if same_image:
+        label += "  [TWRP: " + ", ".join(same_image) + "]"
+    return label
+
+
+def choose_backup(flow):
+    """Discovery uses the live serial only. Never bind to the newest folder by default."""
+    found = flow.connections(expect_android=False)
+    if len(found) != 1 or next(iter(found.values())) not in ({"fastboot"}, {"recovery"}):
+        flow.fail("Подключите один телефон в TWRP или fastboot.",
+                  "Connect one phone in TWRP or fastboot.")
+    serial = next(iter(found))
+    if flow.env.get("ANDROID_SERIAL") not in (None, "", serial):
+        flow.fail("ANDROID_SERIAL указывает на другой телефон.", "ANDROID_SERIAL selects another phone.")
+    flow.serial = serial
+    base = flow.root / "recovery-sessions"
+    regular_path(base)
+    owner = base / directory_key(serial)
+    regular_path(owner)
+    candidates = []
+    invalid = 0
+    if owner.is_dir():
+        flow.say("Проверяю бэкапы этого телефона...", "Checking this phone's backups...")
+        for folder in sorted(owner.iterdir(), reverse=True):
+            if not folder.is_dir():
+                continue
+            trial = RecoveryInstaller(flow.root, flow.lang, interactive=False)
+            trial.serial = serial
+            try:
+                load_session(trial, folder)
+            except (ValueError, OSError, RecoveryError) as error:
+                invalid += 1
+                flow.say(f"Пропускаю неполный или повреждённый сеанс {folder.name}.",
+                         f"Skipping incomplete or invalid session {folder.name}.")
+                if flow.verbose:
+                    print(str(error))
+                continue
+            candidates.append((folder, session_label(folder, trial.state)))
+    if len(candidates) == 1 and not invalid:
+        return candidates[0][0]
+    if candidates:
+        flow.say("Выберите бэкап по номеру или вставьте путь к другой папке. Enter — выход.",
+                 "Choose a backup by number or paste a different session folder. Enter to exit.")
+        for number, (folder, label) in enumerate(candidates, 1):
+            print(f"{number}. {label}  [{folder.name}]", flush=True)
+    else:
+        flow.say("Здесь нет проверенных бэкапов этого телефона. Вставьте путь к папке сеанса или нажмите Enter для выхода.",
+                 "No verified backups here for this phone. Paste the session folder or press Enter to exit.")
+    value = _clean_input_path(input())
+    if value.isascii() and value.isdigit():
+        if 1 <= int(value) <= len(candidates):
+            return candidates[int(value) - 1][0]
+        flow.fail("Нет такого номера бэкапа.", "No such backup number.")
+    return value or None
+
+
 def restore(flow):
     if any(shutil.which(tool) is None for tool in ("adb", "fastboot")):
         flow.fail("Не найдены ADB/fastboot. Проверьте файлы программы.", "ADB/fastboot not found. Check the app files.")
@@ -108,7 +177,7 @@ def restore(flow):
     flow.say("Временно загружаю сохранённый TWRP для сверки разделов recovery. При вопросе на экране выберите Keep Read Only.",
              "Temporarily booting the saved TWRP to compare recovery hashes. Select Keep Read Only if prompted on the phone.")
     flow.fb("boot", str(image), timeout=120)
-    flow.check_twrp()
+    flow.check_twrp(settle_usb=True)
     flow.say("Сверяю хеши текущих разделов recovery с бэкапами...",
              "Comparing current recovery partitions against backups...")
     expected = {p: flow.state["partitions"][p]["original_sha256"] for p in flow.partitions}
@@ -132,7 +201,7 @@ def restore(flow):
                  "Write finished. Temporarily booting TWRP to verify restored recovery hashes...")
         flow.check_selected_image(image)
         flow.fb("boot", str(image), timeout=120)
-        flow.check_twrp()
+        flow.check_twrp(settle_usb=True)
     else:
         flow.say("Разделы recovery уже совпадают с бэкапами; повторная запись не требуется.",
                  "Recovery partitions already match backups; no write needed.")
@@ -163,17 +232,20 @@ def run(root, folder=None, lang="ru", verbose=False, interactive=True):
                 raise RecoveryError("Recovery restore requires interactive confirmation",
                                     "Восстановление recovery требует подтверждения")
             if folder is None:
-                flow.say("Вставьте путь к папке сеанса recovery-sessions/.../<дата-id>:",
-                         "Paste the recovery-sessions/.../<date-id> session directory:")
-                folder = _clean_input_path(input())
+                folder = choose_backup(flow)
                 if not folder:
                     return 0
             load_session(flow, folder)
-            flow.say(f"Телефон: {flow.serial}, слот {flow.slot}. Вернуть из бэкапов: {', '.join(flow.partitions)}? "
-                     "Введите yes. Слот не переключается.",
-                     f"Phone: {flow.serial}, slot {flow.slot}. Restore backups: {', '.join(flow.partitions)}? "
-                     "Type yes. The active slot will not change.")
-            if input().strip().lower() != "yes":
+            label = session_label(flow.folder, flow.state)
+            if any(flow.state["partitions"][p]["original_sha256"] == flow.image_hash for p in flow.partitions):
+                flow.say("В отмеченных разделах бэкап уже содержит выбранный TWRP. Заводской recovery из него не вернуть.",
+                         "The marked backups already contain the selected TWRP and cannot restore stock recovery.")
+            flow.say(f"Сеанс {flow.folder.name}\n{label}\nТелефон {flow.serial}, слот {flow.slot}. "
+                     "Восстановить из этого бэкапа? Введите yes. Enter — выход. Слот не переключается.",
+                     f"Session {flow.folder.name}\n{label}\nPhone {flow.serial}, slot {flow.slot}. "
+                     "Restore this backup? Type yes. Enter to exit. The active slot will not change.")
+            answer = input().strip()
+            if answer.lower() != "yes":
                 return 0
             restore(flow)
             return 0
