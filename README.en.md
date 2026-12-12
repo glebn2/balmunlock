@@ -50,7 +50,7 @@ Choose an option from the start menu:
 3. **Unlock + TWRP** — unlocks first, then installs TWRP after you finish Android setup and re-enable USB debugging (`--unlock-and-recovery`)
 4. **Restore recovery from backup** — rolls back an interrupted or unwanted TWRP install (`--recover --recovery-session` / `--restore-recovery`)
 
-During unlock, the app checks fastboot first, saves two verified `chkcode` backups, reboots into the bootloader, and asks you to confirm **Unlock the bootloader** on the phone (volume buttons + power on A101BM). Once confirmed, it restores the original `chkcode` and reboots.
+During unlock, the app checks fastboot first, saves two verified `chkcode` backups, reboots into the bootloader, and waits for confirmation. On your BALMUDA Phone, use the volume buttons to select **Unlock the bootloader** and follow the on-screen prompt to confirm. The app then restores the original `chkcode` and reboots.
 
 <a id="drivers"></a>
 ### Drivers (Zadig)

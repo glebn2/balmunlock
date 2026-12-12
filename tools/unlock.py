@@ -1034,10 +1034,10 @@ class Workflow:
         self.wait_fastboot()
         if self.is_userspace() is not False:
             raise Stop("Device is in fastbootd, not the bootloader. No unlock attempted.")
-        self.say("На телефоне кнопками громкости выберите Unlock the bootloader и подтвердите по подсказке экрана "
-                 "(на A101BM — кнопкой питания). Данные будут стёрты. Ожидаю подтверждение до 5 минут...",
-                 "On the phone, use the volume buttons to select Unlock the bootloader, then confirm as shown "
-                 "(power button on A101BM). Data will be erased. Waiting up to 5 minutes...")
+        self.say("На BALMUDA Phone кнопками громкости выберите Unlock the bootloader. "
+                 "Подтвердите выбор по подсказке на экране. Данные будут стёрты. Ожидаю подтверждение до 5 минут...",
+                 "On your BALMUDA Phone, use the volume buttons to select Unlock the bootloader. "
+                 "Follow the on-screen prompt to confirm. Data will be erased. Waiting up to 5 minutes...")
         self.save_state("unlock_requested")
         self.fastboot("flashing", "unlock", timeout=180)
         self.wait_unlocked()
@@ -1350,7 +1350,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--unlock", action="store_true", help=help_text("перейти к разблокировке без стартового меню", "open the unlock workflow without the start menu"))
     mode.add_argument("--restore-recovery", nargs="?", const="", type=str, help=help_text("восстановить recovery из папки сеанса", "restore recovery from a session directory"))
-    mode.add_argument("--install-recovery", action="store_true", help=help_text("установить TWRP в текущий, выбранный или оба слота разблокированного A101BM/X01A, включая LineageOS", "install TWRP in the current, selected or both slots of an unlocked A101BM/X01A, including LineageOS"))
+    mode.add_argument("--install-recovery", action="store_true", help=help_text("установить TWRP в текущий, выбранный или оба слота разблокированного BALMUDA Phone, включая LineageOS", "install TWRP in the current, selected or both slots of an unlocked BALMUDA Phone, including LineageOS"))
     mode.add_argument("--unlock-and-recovery", action="store_true", help=help_text("разблокировать загрузчик, затем установить TWRP на тот же телефон", "unlock the bootloader, then install TWRP on the same phone"))
     mode.add_argument("--check-recovery-image", action="store_true", help=help_text("проверить образ TWRP на ПК, без ADB/USB", "verify the TWRP image on the host, without ADB/USB"))
     parser.add_argument("--recovery-image", type=Path, help=help_text("путь к образу TWRP; для другой сборки выводится предупреждение", "TWRP image path; another build displays a warning"))

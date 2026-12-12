@@ -1,14 +1,16 @@
-balmunlock 0.8.1 — driver guidance, recovery rollback polish, and cleaner docs
+balmunlock 0.8.2 — Windows fastboot detection and safer recovery backups
 
-- Bootloader check: print an explicit waiting message and USB cable reconnect hint when retrying fastboot detection instead of waiting 5 minutes silently; warn once if fastboot sees an unidentified (????) or wrong serial device.
-- DIAG setup: explicitly highlight BALMUDA_Android (Interface 0) and all three USB ID boxes (0482 0A9D 00, not Interface 1/2), suggest reconnecting USB if needed, and show feedback while rechecking DIAG.
-- Recovery restore (option 4): add clear step-by-step progress messages (including "do not disconnect USB" before each flash), support relative paths with ".." and PowerShell single-quoted paths, resolve relative CLI paths from the caller directory, print technical errors with --verbose, validate original_sha256 before hashing, avoid double hashing 96 MiB backups, warn when restoring after a slot-switched install, and clarify fastboot serial-read errors.
-- CLI: reject incompatible --restore-recovery --session combinations consistently with --recover --recovery-session.
-- ADB backup downloads: check free disk space before writing state, tolerate host disk disconnects when logging storage errors, and recognize Windows -1/0xFFFFFFFF exit codes and common adb pull read disconnects.
-- Documentation: simplified and reorganized Russian and English READMEs; clarified stock Android 12 (1.220–1.280) unlock support and backup directory layout.
+- Windows driver repair. Options 1 and 3 can now fix a WinUSB binding that hides a BALMUDA Phone from fastboot, even if another BALMUDA Phone worked on the same PC. The helper targets only the affected device and requires a compatible driver already installed on the PC. Windows may request administrator approval for FastbootDriver.exe. First-time setup may still require Zadig.
+- Bootloader confirmation. If the phone briefly disappears between detection and a status query, the app retries the query within the original timeout. It never repeats a write on that basis. If the bootloader has already confirmed success and cleanup is complete, the app no longer suggests unlocking again.
+- TWRP backups. The app waits for USB to settle when TWRP starts. After a transfer disconnects, it checks the phone, slot and source hash again before retrying the download. Backups and checksum files are flushed to disk and verified before flashing.
+- Recovery restore (option 4). The app suggests a single verified backup for the connected phone. Multiple or incomplete sessions require a choice. Manual paths are still supported, and restoring still requires explicit confirmation.
+- Diagnostics. Timeout messages identify the failed query. Recovery logs no longer include a full device property dump. Backup session state is saved atomically.
+- English and Russian prompts now refer to the confirmation shown on the phone, so the instructions apply to both A101BM and X01A.
 
-Windows ZIP: utility, required runtime dependencies, USB preset and bundled TWRP 20261031 only. Preserve sessions/ and recovery-sessions/.
-Unlocking erases user data. Recovery installation/restoration does not request a data wipe.
+Keep both sessions/ and recovery-sessions/ when updating. Automatic discovery looks next to the current executable. Unlocking erases all user data.
 
-Bundled TWRP image SHA-256:
-acaa0293a06de39f4aca98af61e31fb7f56485828fa3f69179b10011f9993e08
+Testing
+The Windows driver repair and recovery installation were tested on an X01A with 0.8.2-rc1. The subsequent timing and restore changes were tested offline. A full on-device run of the final version is still pending.
+
+Bundled TWRP 20261031 (unchanged)
+SHA-256 acaa0293a06de39f4aca98af61e31fb7f56485828fa3f69179b10011f9993e08

@@ -79,8 +79,8 @@ def main():
         print("OK: LOOTBFCK записан и подтверждён.")
         if os.environ.get("BALMUNLOCK_CONTROLLER") != "1":
             print("Далее: adb reboot bootloader -> fastboot flashing unlock ->")
-            print("выбрать разблокировку кнопками громкости и подтвердить по подсказке экрана "
-                  "(на проверенном A101BM — кнопкой питания). См. README.md#usage.")
+            print("на BALMUDA Phone выбрать разблокировку кнопками громкости "
+                  "и подтвердить выбор по подсказке на экране. См. README.md#usage.")
     finally:
         tr.close()
     return 0
