@@ -1,7 +1,7 @@
-# TWRP 3.7.1_12-BALMUDA_Phone (20261031)
+# TWRP 3.7.1_12-BALMUDA_Phone (20261213)
 
-Образ: `TWRP-3.7.1_12-BALMUDA_Phone-20261031.img`, 100663296 байт.
-SHA-256: `acaa0293a06de39f4aca98af61e31fb7f56485828fa3f69179b10011f9993e08`.
+Образ: `TWRP-3.7.1_12-BALMUDA_Phone-20261213.img`, 100663296 байт.
+SHA-256: `5dc18aa3c9b3e3cbd3b8f17a221a185ccbed7963d2eafeeaf0a08a0689e690fe`.
 
 Один образ для **A101BM и X01A**. Штатный Android 12: `1.280PO.0686.a`
 для A101BM, `1.280MI.0648.a` для X01A. Загрузчик разблокирован; используется текущий активный слот a или b.
@@ -13,7 +13,7 @@ Root, Magisk, GSI, повторный анлок и сброс данных дл
 Распакуйте архив, откройте терминал в его каталоге. Проверьте хеш:
 
 ```powershell
-Get-FileHash .\TWRP-3.7.1_12-BALMUDA_Phone-20261031.img -Algorithm SHA256
+Get-FileHash .\TWRP-3.7.1_12-BALMUDA_Phone-20261213.img -Algorithm SHA256
 adb shell getprop ro.build.version.incremental
 $slot = (adb shell getprop ro.boot.slot_suffix).Trim()
 if ($slot -notin @('_a', '_b')) { throw 'Unknown active slot' }
@@ -34,7 +34,7 @@ fastboot getvar snapshot-update-status
 Временный запуск и сохранение текущего recovery (при запросе — Keep Read Only):
 
 ```powershell
-fastboot boot TWRP-3.7.1_12-BALMUDA_Phone-20261031.img
+fastboot boot TWRP-3.7.1_12-BALMUDA_Phone-20261213.img
 adb shell "dd if=/dev/block/by-name/$recovery of=/tmp/$backup bs=1048576 count=96 && sha256sum /tmp/$backup"
 adb pull "/tmp/$backup" $backup
 Get-FileHash $backup -Algorithm SHA256
@@ -50,7 +50,7 @@ fastboot getvar unlocked
 fastboot getvar is-userspace
 fastboot getvar current-slot
 fastboot getvar snapshot-update-status
-fastboot flash $recovery TWRP-3.7.1_12-BALMUDA_Phone-20261031.img
+fastboot flash $recovery TWRP-3.7.1_12-BALMUDA_Phone-20261213.img
 fastboot reboot recovery
 adb shell sha256sum "/dev/block/by-name/$recovery"
 ```
@@ -75,11 +75,9 @@ fastboot reboot
 
 ## Особенности сборки
 
-Перечень изменений и проверок — `CHANGELOG-20261031.md`. Расшифровка LineageOS
+Перечень изменений и проверок — `CHANGELOG-20261213.md`. Расшифровка LineageOS
 требует stock-compatible версии и патча в заголовке boot: 11.0.0 / 2023-09.
-Встроенный обход EROFS для MindTheGapps-17 срабатывает при Reboot → System
-(также `twrp reboot system`), но не при `adb reboot`. Отключение:
-`/sdcard/TWRP/.no_gmsfix`. Для штатной системы он ничего не меняет.
+С 20261213 перезагрузка не меняет GApps. На LineageOS 20261129 и других ядрах без EROFS после установки MindTheGapps 17 откройте «Дополнительно → Совместимость GApps» до первой загрузки Android. Пропустите этот шаг на стоке, при работающих сервисах или поддержке нативного GMS APEX. После обычного OTA переустановка GApps не нужна.
 
 ---
 
@@ -113,8 +111,6 @@ the same unlocked bootloader with `is-userspace: no`, the same active slot, and 
 commands in the restore section. Do not retry failed writes with random
 images or switch slots. On Linux use `sha256sum` instead of Get-FileHash.
 
-See the bilingual changelog for tested functions and limitations. LineageOS
+See CHANGELOG-20261213.md for tested functions and limitations. LineageOS
 decryption requires the stock-compatible boot header OS/patch: 11.0.0 / 2023-09.
-The MindTheGapps-17 EROFS workaround runs on Reboot → System or `twrp reboot
-system`, not `adb reboot`; `/sdcard/TWRP/.no_gmsfix` disables it. Stock Android
-is unaffected by this hook.
+Rebooting leaves GApps untouched. For LineageOS 20261129 and other kernels without EROFS, install MindTheGapps 17 and run **Advanced → GApps compatibility fix** before booting Android. Skip this on stock, with working Play services or native GMS APEX support. Do not reinstall GApps after a normal OTA.

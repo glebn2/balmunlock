@@ -104,7 +104,7 @@ python -m venv .\host-tools\python
 <a id="twrp"></a>
 ## TWRP и откат recovery
 
-В комплект входит **TWRP 3.7.1_12-BALMUDA_Phone (20261031)** (расшифровка `/data`, ADB/MTP, ZIP/sideload, бэкапы, fastbootd).
+В комплект входит **TWRP 3.7.1_12-BALMUDA_Phone (20261213)** (расшифровка `/data`, ADB/MTP, ZIP/sideload, бэкапы, fastbootd).
 
 - **Установка (пункт 2 или 3):** стартуйте из загруженного Android с отладкой по USB. По умолчанию TWRP ставится в текущий активный слот (`yes`). Можно ввести `a`/`b` (с переключением активного слота) или **`both`** (прошивает `recovery_a` и `recovery_b`, не меняя активный слот — удобно перед OTA).
 - Перед записью утилита временно загружает TWRP (на экране выберите **Keep Read Only**), сохраняет оригиналы на ПК, проверяет SHA-256 и только потом прошивает отличающиеся разделы. Обрывы и таймауты чтения/скачивания бэкапа автоматически повторяются (до 3 попыток с перепроверкой телефона и хешей); **команды записи (`flash`) никогда не повторяются автоматически**.
@@ -137,7 +137,7 @@ python -m pip install -r tools/requirements.txt
 bash unlock.sh
 ```
 
-Настройте udev-права для DIAG (`0482:0A9D`) и fastboot (`18D1:D00D`); если DIAG занят `qcserial`, отвяжите его от `Interface 0`. Для запуска из исходников положите образ TWRP из [архива](https://github.com/glebn2/balmunlock/releases/download/v0.7.0/TWRP-3.7.1_12-BALMUDA_Phone-20261031.zip) в `recovery/`. Продолжение восстановления анлока: `bash unlock.sh --recover`.
+Настройте udev-права для DIAG (`0482:0A9D`) и fastboot (`18D1:D00D`); если DIAG занят `qcserial`, отвяжите его от `Interface 0`. Для запуска из исходников положите образ TWRP из [архива](https://github.com/glebn2/balmunlock/releases/download/v0.8.2/TWRP-3.7.1_12-BALMUDA_Phone-20261213.zip) в `recovery/`. Продолжение восстановления анлока: `bash unlock.sh --recover`.
 
 <a id="recovery"></a>
 ## Бэкапы и восстановление анлока

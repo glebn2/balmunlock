@@ -18,7 +18,7 @@ on:
         type: boolean
       recovery_archive_url:
         description: HTTPS URL of the fixed TWRP ZIP (both archive and image hashes are pinned)
-        default: 'https://github.com/glebn2/balmunlock/releases/download/v0.7.0/TWRP-3.7.1_12-BALMUDA_Phone-20261031.zip'
+        default: 'https://github.com/glebn2/balmunlock/releases/download/v0.8.2/TWRP-3.7.1_12-BALMUDA_Phone-20261213.zip'
         required: false
         type: string
 

@@ -10,8 +10,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from recovery_image import IMAGE_NAME, IMAGE_SHA256, IMAGE_SIZE, image_path, verify_image, file_hash
 
 ARCHIVE_NAME = IMAGE_NAME.removesuffix(".img") + ".zip"
-ARCHIVE_URL = f"https://github.com/glebn2/balmunlock/releases/download/v0.7.0/{ARCHIVE_NAME}"
-ARCHIVE_SHA256 = "d0f548417de1bb4b9b84d5fa0cb9d9b2be95d588725f1178761ed8e835555313"
+ARCHIVE_URL = f"https://github.com/glebn2/balmunlock/releases/download/v0.8.2/{ARCHIVE_NAME}"
+ARCHIVE_SHA256 = "2a618974723a75b1aec555d79c5033f70401a74afd91d125a6fa4c626001d4cf"
 
 
 def read_image(archive_path):
@@ -33,7 +33,7 @@ def create_archive(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name, data in entries:
-            entry = zipfile.ZipInfo(name, date_time=(2026, 10, 31, 0, 0, 0))
+            entry = zipfile.ZipInfo(name, date_time=(2026, 12, 13, 0, 0, 0))
             entry.create_system = 3
             entry.external_attr = 0o100644 << 16
             entry.compress_type = zipfile.ZIP_DEFLATED

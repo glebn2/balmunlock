@@ -104,7 +104,7 @@ Verify archive SHA-256: `Get-FileHash .\balmunlock-vVERSION-windows-x64.zip -Alg
 <a id="twrp"></a>
 ## TWRP and recovery rollback
 
-The package bundles **TWRP 3.7.1_12-BALMUDA_Phone (20261031)** (`/data` decryption, ADB/MTP, ZIP/sideload, backups, fastbootd).
+The package bundles **TWRP 3.7.1_12-BALMUDA_Phone (20261213)** (`/data` decryption, ADB/MTP, ZIP/sideload, backups, fastbootd).
 
 - **Install (option 2 or 3):** start from running Android with USB debugging authorized. By default TWRP installs to the active slot (`yes`). Enter `a`/`b` to switch slots, or **`both`** to flash `recovery_a` and `recovery_b` without changing the active slot (ideal before OTA).
 - Before flashing, the app temporarily boots TWRP (select **Keep Read Only** if prompted), backs up originals to your PC, verifies SHA-256 hashes, and writes only differing partitions. Interrupted ADB reads and backup downloads retry up to 3 times after rechecking phone, slot, and hashes; **flash commands are never retried automatically**.
@@ -137,7 +137,7 @@ python -m pip install -r tools/requirements.txt
 bash unlock.sh --lang en
 ```
 
-Configure udev rules for DIAG (`0482:0A9D`) and fastboot (`18D1:D00D`); if `qcserial` binds `Interface 0`, unbind it first. For source runs, extract the TWRP image from the [release archive](https://github.com/glebn2/balmunlock/releases/download/v0.7.0/TWRP-3.7.1_12-BALMUDA_Phone-20261031.zip) into `recovery/`. Resume unlock recovery with `bash unlock.sh --recover`.
+Configure udev rules for DIAG (`0482:0A9D`) and fastboot (`18D1:D00D`); if `qcserial` binds `Interface 0`, unbind it first. For source runs, extract the TWRP image from the [release archive](https://github.com/glebn2/balmunlock/releases/download/v0.8.2/TWRP-3.7.1_12-BALMUDA_Phone-20261213.zip) into `recovery/`. Resume unlock recovery with `bash unlock.sh --recover`.
 
 <a id="recovery"></a>
 ## Backups and unlock recovery

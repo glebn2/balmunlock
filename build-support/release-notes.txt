@@ -12,5 +12,12 @@ Keep both sessions/ and recovery-sessions/ when updating. Automatic discovery lo
 Testing
 The Windows driver repair and recovery installation were tested on an X01A with 0.8.2-rc1. The subsequent timing and restore changes were tested offline. A full on-device run of the final version is still pending.
 
-Bundled TWRP 20261031 (unchanged)
-SHA-256 acaa0293a06de39f4aca98af61e31fb7f56485828fa3f69179b10011f9993e08
+### Recovery bundle updated on 13 December 2026
+
+The Windows package now includes [TWRP 20261213](https://github.com/glebn2/twrp_device_balmuda_A101BM/releases/tag/twrp-3.7.1-20261213). The executable recognizes the new image hash. The unlock procedure is unchanged. Existing users can update just the recovery image. The original 0.8.2 executable will warn about the new hash.
+
+Rebooting leaves GApps untouched. For LineageOS 20261129 and other kernels without EROFS, install MindTheGapps 17 and run **Advanced → GApps compatibility fix** before booting Android. Skip this on stock, with working Play services or native GMS APEX support. Do not reinstall GApps after a normal OTA.
+
+Recovery image SHA-256 `5dc18aa3c9b3e3cbd3b8f17a221a185ccbed7963d2eafeeaf0a08a0689e690fe`
+
+Standalone TWRP ZIP SHA-256 `2a618974723a75b1aec555d79c5033f70401a74afd91d125a6fa4c626001d4cf`
