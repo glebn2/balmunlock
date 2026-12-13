@@ -1,6 +1,6 @@
 # TWRP 3.7.1_12 for BALMUDA Phone · 20261213
 
-One image for A101BM and X01A. [Installation guide](https://github.com/glebn2/twrp_device_balmuda_A101BM#installation). An unlocked bootloader is required.
+One image for A101BM and X01A. [Installation guide](https://github.com/glebn2/twrp_device_balmuda_A101BM#install). An unlocked bootloader is required.
 
 ## Changes since 20261031
 
