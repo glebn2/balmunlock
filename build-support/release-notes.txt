@@ -12,12 +12,14 @@ Keep both sessions/ and recovery-sessions/ when updating. Automatic discovery lo
 Testing
 The Windows driver repair and recovery installation were tested on an X01A with 0.8.2-rc1. The subsequent timing and restore changes were tested offline. A full on-device run of the final version is still pending.
 
-### Recovery bundle updated on 13 December 2026
+### Recovery bundle updated on 20 December 2026
 
-The Windows package now includes [TWRP 20261213](https://github.com/glebn2/twrp_device_balmuda_A101BM/releases/tag/twrp-3.7.1-20261213). The executable recognizes the new image hash. The unlock procedure is unchanged. Existing users can update just the recovery image. The original 0.8.2 executable will warn about the new hash.
+The Windows package now includes [TWRP 20261220](https://github.com/glebn2/twrp_device_balmuda_A101BM/releases/tag/twrp-3.7.1-20261220). The executable recognizes the new image hash. The unlock procedure is unchanged. Existing users can update just the recovery image. Earlier 0.8.2 executables may warn about the new hash.
 
-Rebooting leaves GApps untouched. For LineageOS 20261129 and other kernels without EROFS, install MindTheGapps 17 and run **Advanced → GApps compatibility fix** before booting Android. Skip this on stock, with working Play services or native GMS APEX support. Do not reinstall GApps after a normal OTA.
+Format Data now works with both slots populated. **Advanced → Clean install erases user data and the active OS.** Skip it for normal updates. Have a full ROM ready via USB-OTG or ADB sideload before swiping.
 
-Recovery image SHA-256 `5dc18aa3c9b3e3cbd3b8f17a221a185ccbed7963d2eafeeaf0a08a0689e690fe`
+Rebooting leaves GApps untouched. For LineageOS 20261129 and other kernels without EROFS, install MindTheGapps 17 and run **Advanced → GApps fix** before booting Android. Skip this on stock, with working Play services or native GMS APEX support. Do not reinstall GApps after a normal OTA.
 
-Standalone TWRP ZIP SHA-256 `2a618974723a75b1aec555d79c5033f70401a74afd91d125a6fa4c626001d4cf`
+Recovery image SHA-256 `6ebdd3016e9a0daf1e4c0fbda56b8ece92e86234c753f8dada9ca85c516d9eeb`
+
+Standalone TWRP ZIP SHA-256 `88eabf600d9946db777c07d77351f6ef89cbe66b9dfcf929757247015ab693b7`

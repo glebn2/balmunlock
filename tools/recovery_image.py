@@ -4,8 +4,8 @@ from pathlib import Path
 import struct
 from ui_language import LocalizedValueError
 
-IMAGE_NAME = "TWRP-3.7.1_12-BALMUDA_Phone-20261213.img"
-IMAGE_SHA256 = "5dc18aa3c9b3e3cbd3b8f17a221a185ccbed7963d2eafeeaf0a08a0689e690fe"
+IMAGE_NAME = "TWRP-3.7.1_12-BALMUDA_Phone-20261220.img"
+IMAGE_SHA256 = "6ebdd3016e9a0daf1e4c0fbda56b8ece92e86234c753f8dada9ca85c516d9eeb"
 IMAGE_SIZE = 100663296
 TWRP_VERSION = "3.7.1_12-BALMUDA_Phone"
 TWRP_MODEL = "Phone"
